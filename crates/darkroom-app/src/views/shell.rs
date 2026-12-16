@@ -58,7 +58,6 @@ pub fn render_module_spine(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) -> 
 
     if dev_enabled {
         dev_btn = dev_btn
-            .cursor_pointer()
             .hover(|s| s.bg(Theme::panel_raised()).text_color(Theme::text()))
             .on_click(cx.listener(move |this, _, _, cx| {
                 if let Some(target) = develop_target.clone() {
@@ -91,7 +90,6 @@ pub fn render_module_spine(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) -> 
                 .flex()
                 .items_center()
                 .justify_center()
-                .cursor_pointer()
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.route = AppRoute::Library;
                     cx.notify();
@@ -121,7 +119,6 @@ pub fn render_module_spine(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) -> 
                 .items_center()
                 .justify_center()
                 .gap(px(3.0))
-                .cursor_pointer()
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.route = AppRoute::Library;
                     cx.notify();
@@ -154,7 +151,6 @@ pub fn render_module_spine(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) -> 
                 .items_center()
                 .justify_center()
                 .gap(px(4.0))
-                .cursor_pointer()
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.preferences_open = true;
                     this.load_export_prefs(cx);
@@ -740,7 +736,6 @@ pub fn render_job_drawer(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) -> Op
                     .flex()
                     .items_center()
                     .justify_between()
-                    .cursor_pointer()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.job_drawer_open = !this.job_drawer_open;
                         if this.job_drawer_open {

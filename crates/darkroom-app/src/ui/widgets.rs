@@ -15,7 +15,6 @@ pub fn button_base(id: impl Into<ElementId>) -> Stateful<Div> {
         .px(px(12.0))
         .py(px(6.0))
         .text_size(px(12.0))
-        .cursor_pointer()
 }
 
 pub fn primary_button(id: impl Into<ElementId>, label: impl Into<String>) -> Stateful<Div> {
@@ -121,7 +120,6 @@ pub fn section_header(
                 .rounded(px(4.0))
                 .text_size(px(11.0))
                 .text_color(Theme::text_faint())
-                .cursor_pointer()
                 .hover(|s| s.bg(Theme::panel_hover()).text_color(Theme::text()))
                 .on_click(move |_, window, cx| cb(window, cx))
                 .child(lbl.to_owned()),
@@ -151,7 +149,6 @@ pub fn checkbox_row(
         .items_center()
         .gap(px(8.0))
         .py(px(3.0))
-        .cursor_pointer()
         .on_click(move |_, window, cx| on_toggle(next, window, cx))
         .child(checkbox_box(checked))
         .child(
@@ -204,7 +201,6 @@ pub fn pref_toggle_row(
         row = row.opacity(0.45);
     } else {
         row = row
-            .cursor_pointer()
             .on_click(move |_, window, cx| on_toggle(next, window, cx));
     }
     row

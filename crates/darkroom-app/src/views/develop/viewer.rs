@@ -85,12 +85,7 @@ pub fn render_develop_view(
         .or_else(|| cur_idx.checked_sub(1).and_then(|i| ordered_ids.get(i)))
         .cloned();
 
-    // Ensure nearby filmstrip thumbnails + stack member thumbnails are loaded
-    let strip_start = cur_idx.saturating_sub(10);
-    let strip_end = (cur_idx + 11).min(ordered_ids.len());
-    for id in &ordered_ids[strip_start..strip_end] {
-        app.ensure_thumbnail(id, 180, cx);
-    }
+    // Ensure stack member thumbnails are loaded in the shared 384px cache bucket
     let active_stack = app
         .workspace
         .stacks
@@ -99,7 +94,7 @@ pub fn render_develop_view(
         .cloned();
     if let Some(st) = &active_stack {
         for m in &st.member_entry_ids {
-            app.ensure_thumbnail(m, 128, cx);
+            app.ensure_thumbnail(m, 384, cx);
         }
     }
 
@@ -158,7 +153,6 @@ pub fn render_develop_view(
                                         .gap(px(4.0))
                                         .text_size(px(12.0))
                                         .text_color(Theme::text_muted())
-                                        .cursor_pointer()
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.route = AppRoute::Library;
                                             cx.notify();
@@ -350,7 +344,6 @@ fn render_develop_metadata_bar(
                         })
                         .hover(|s| s.bg(Theme::panel_hover()).text_color(Theme::text()))
                         .text_size(px(11.0))
-                        .cursor_pointer()
                         .on_click(cx.listener(|this, _, _, cx| {
                             let t = this.active_curation_targets();
                             this.apply_curation_patch(t, Some("pick"), None, None, cx);
@@ -375,7 +368,6 @@ fn render_develop_metadata_bar(
                         })
                         .hover(|s| s.bg(Theme::panel_hover()).text_color(Theme::text()))
                         .text_size(px(11.0))
-                        .cursor_pointer()
                         .on_click(cx.listener(|this, _, _, cx| {
                             let t = this.active_curation_targets();
                             this.apply_curation_patch(t, Some("reject"), None, None, cx);
@@ -410,7 +402,6 @@ fn render_develop_metadata_bar(
                             Theme::text_faint()
                         })
                         .hover(|s| s.text_color(Theme::accent()))
-                        .cursor_pointer()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let t = this.active_curation_targets();
                             let next = if cur_rating == star { 0 } else { star };
@@ -426,7 +417,6 @@ fn render_develop_metadata_bar(
                             .text_size(px(11.0))
                             .text_color(Theme::text_faint())
                             .hover(|s| s.text_color(Theme::text()))
-                            .cursor_pointer()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 let t = this.active_curation_targets();
                                 this.apply_curation_patch(t, None, Some(0), None, cx);
@@ -451,7 +441,6 @@ fn render_develop_metadata_bar(
                         .bg(Theme::color_label(lbl))
                         .border_2()
                         .border_color(if active { Theme::text() } else { Theme::toolbar() })
-                        .cursor_pointer()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.toggle_color_label(lbl, cx);
                         }))
@@ -727,7 +716,6 @@ fn render_develop_panel_rail(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) -
                 .justify_center()
                 .gap(px(3.0))
                 .text_size(px(9.5))
-                .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let prev = this.develop.panel_mode;
                     // Clicking an active tool/inspector mode toggles back to Edit
@@ -780,7 +768,6 @@ fn render_develop_panel_rail(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) -
                 .justify_center()
                 .gap(px(3.0))
                 .text_size(px(9.0))
-                .cursor_pointer()
                 .on_click(cx.listener(|this, _, _, cx| {
                     let was_crop = this.develop.panel_mode == DevelopPanelMode::Crop;
                     this.develop.panel_mode = if this.develop.panel_mode == DevelopPanelMode::Defaults {
@@ -842,7 +829,7 @@ fn render_stack_members_bar(
                 .gap(px(5.0))
                 .children(stack.member_entry_ids.iter().enumerate().map(|(i, mid)| {
                     let is_act = mid == active_id;
-                    let thumb = app.thumbnail_for(mid, 128);
+                    let thumb = app.thumbnail_for(mid, 384);
                     let m_click = mid.clone();
                     let ord = ordered_ids.to_vec();
                     div()
@@ -858,7 +845,6 @@ fn render_stack_members_bar(
                             Theme::border_subtle()
                         })
                         .overflow_hidden()
-                        .cursor_pointer()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.open_in_develop(m_click.clone(), Some(ord.clone()), cx);
                         }))
@@ -919,6 +905,7 @@ fn render_filmstrip(
         .h(px(104.0))
         .w_full()
         .flex_shrink_0()
+        .overflow_hidden()
         .bg(Theme::panel())
         .border_t_1()
         .border_color(Theme::border_subtle())
@@ -951,18 +938,22 @@ fn render_filmstrip(
                         })),
                 ),
         )
-        // Scrollable horizontal strip
+        // Scrollable horizontal strip (clamped inside flex-1 min-w-0 wrapper so right counter never clips)
         .child(
             div()
-                .id("filmstrip-scroll")
                 .flex_1()
                 .min_w_0()
                 .h(px(84.0))
-                .overflow_x_scroll()
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .children(slice.iter().map(|id| {
+                .overflow_hidden()
+                .child(
+                    div()
+                        .id("filmstrip-scroll")
+                        .size_full()
+                        .overflow_x_scroll()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .children(slice.iter().map(|id| {
                     let is_active = id == active_id;
                     let thumb = app.thumbnail_for(id, 384);
                     let meta = app.entry_metadata.get(id);
@@ -988,7 +979,6 @@ fn render_filmstrip(
                         })
                         .overflow_hidden()
                         .relative()
-                        .cursor_pointer()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.open_in_develop(id_click.clone(), Some(ord_click.clone()), cx);
                         }))
@@ -1067,6 +1057,7 @@ fn render_filmstrip(
                             )
                         })
                 })),
+                ),
         )
         // 2-line counter matching Filmstrip.tsx
         .child(

@@ -475,7 +475,6 @@ pub fn render_catalog_manager(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) 
                                     .flex()
                                     .items_center()
                                     .justify_between()
-                                    .cursor_pointer()
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.catalog_manager.manual_import_open =
                                             !this.catalog_manager.manual_import_open;
@@ -591,7 +590,6 @@ pub fn render_catalog_manager(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) 
                                     .flex()
                                     .items_center()
                                     .justify_between()
-                                    .cursor_pointer()
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.catalog_manager.auto_import_open =
                                             !this.catalog_manager.auto_import_open;
@@ -813,7 +811,6 @@ pub fn render_catalog_manager(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) 
                                     .flex()
                                     .items_center()
                                     .justify_between()
-                                    .cursor_pointer()
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.catalog_manager.admin_open =
                                             !this.catalog_manager.admin_open;
@@ -936,7 +933,6 @@ pub fn render_catalog_manager(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) 
                                 .flex()
                                 .items_center()
                                 .justify_between()
-                                .cursor_pointer()
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.catalog_manager.support_open =
                                         !this.catalog_manager.support_open;

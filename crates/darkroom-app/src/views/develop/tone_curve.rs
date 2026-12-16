@@ -3,8 +3,8 @@ use std::sync::{Mutex, OnceLock};
 use darkroom_engine::v3::curves::sample_curve;
 use darkroom_engine::v3::document::CurvePoint;
 use gpui::{
-    Bounds, Context, Div, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder,
-    Pixels, canvas, div, point, prelude::*, px,
+    Bounds, Context, CursorStyle, Div, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    PathBuilder, Pixels, canvas, div, point, prelude::*, px,
 };
 
 use crate::state::app_state::{CurveChannel, DarkroomApp};
@@ -106,7 +106,6 @@ pub fn render_tone_curve_editor(app: &DarkroomApp, cx: &mut Context<DarkroomApp>
                                     } else {
                                         Theme::text_muted()
                                     })
-                                    .cursor_pointer()
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.develop.curve_channel = c;
                                         this.develop.selected_curve_point = None;
@@ -181,7 +180,7 @@ pub fn render_tone_curve_editor(app: &DarkroomApp, cx: &mut Context<DarkroomApp>
                 .border_1()
                 .border_color(Theme::border_subtle())
                 .relative()
-                .cursor_pointer()
+                .cursor(CursorStyle::Crosshair)
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, ev: &MouseDownEvent, _window, cx| {

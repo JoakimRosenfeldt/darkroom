@@ -300,7 +300,6 @@ pub fn render_history_panel(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) ->
                                 .items_center()
                                 .justify_between()
                                 .gap(px(8.0))
-                                .cursor_pointer()
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     load_history_revision(this, rev_id.clone(), cx);
                                 }))

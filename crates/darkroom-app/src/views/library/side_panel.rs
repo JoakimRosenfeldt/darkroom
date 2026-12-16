@@ -43,7 +43,6 @@ fn nav_row(
         .justify_between()
         .gap(px(6.0))
         .text_size(px(12.0))
-        .cursor_pointer()
         .child(
             div()
                 .flex()
@@ -125,7 +124,6 @@ fn render_folder_nodes(
             .items_center()
             .gap(px(4.0))
             .text_size(px(12.0))
-            .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.catalog_view = CatalogView::Folder(path_select.clone());
                 this.recompute_library_query();
@@ -271,7 +269,6 @@ fn render_collection_tree(
             .items_center()
             .gap(px(4.0))
             .text_size(px(12.0))
-            .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.collection_menu_id = None;
                 if is_set {
@@ -603,7 +600,6 @@ fn render_keyword_tree(
             .items_center()
             .gap(px(6.0))
             .text_size(px(12.0))
-            .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.toggle_keyword_on_selection(&kid_toggle, cx);
             }))
@@ -792,7 +788,6 @@ pub fn render_side_panel(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) -> Di
                         .items_center()
                         .justify_center()
                         .hover(|s| s.bg(Theme::panel_hover()))
-                        .cursor_pointer()
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.create_or_add_folder_dialog(cx);
                         }))
@@ -945,7 +940,6 @@ pub fn render_side_panel(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) -> Di
                                         .items_center()
                                         .justify_center()
                                         .hover(|s| s.bg(Theme::panel_hover()))
-                                        .cursor_pointer()
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.collection_plus_menu_open =
                                                 !this.collection_plus_menu_open;
@@ -1029,7 +1023,6 @@ pub fn render_side_panel(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) -> Di
                                         .items_center()
                                         .justify_center()
                                         .hover(|s| s.bg(Theme::panel_hover()))
-                                        .cursor_pointer()
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.keyword_new_parent_id = None;
                                             this.new_keyword_mode = true;
@@ -1112,7 +1105,6 @@ pub fn render_side_panel(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) -> Di
                                 .text_size(px(11.0))
                                 .text_color(Theme::text_muted())
                                 .hover(|s| s.text_color(Theme::text()))
-                                .cursor_pointer()
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.open_catalog_manager(cx);
                                 }))
@@ -1125,7 +1117,6 @@ pub fn render_side_panel(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) -> Di
                                     .text_size(px(11.0))
                                     .text_color(Theme::text_muted())
                                     .hover(|s| s.text_color(Theme::text()))
-                                    .cursor_pointer()
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.workspace.quick_entry_ids.clear();
                                         this.recompute_library_query();
@@ -1142,7 +1133,6 @@ pub fn render_side_panel(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) -> Di
                                     .text_size(px(11.0))
                                     .text_color(Theme::accent())
                                     .hover(|s| s.text_color(Theme::text()))
-                                    .cursor_pointer()
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.workspace.excluded_entry_ids.clear();
                                         this.recompute_library_query();

@@ -120,7 +120,6 @@ pub fn render_library_toolbar(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) 
                             .text_size(px(12.0))
                             .text_color(Theme::text_dim())
                             .hover(|s| s.text_color(Theme::text()))
-                            .cursor_pointer()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.search_input.update(cx, |inp, cx| inp.clear(cx));
                             }))
@@ -162,7 +161,6 @@ pub fn render_library_toolbar(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) 
                 .gap(px(5.0))
                 .text_size(px(11.5))
                 .text_color(Theme::text_muted())
-                .cursor_pointer()
                 .flex_shrink_0()
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.sort_popover_open = !this.sort_popover_open;
@@ -200,7 +198,6 @@ pub fn render_library_toolbar(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) 
                 } else {
                     Theme::text_muted()
                 })
-                .cursor_pointer()
                 .flex_shrink_0()
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.filter_popover_open = !this.filter_popover_open;
@@ -238,7 +235,6 @@ pub fn render_library_toolbar(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) 
                     .gap(px(5.0))
                     .text_size(px(11.0))
                     .text_color(Theme::text())
-                    .cursor_pointer()
                     .flex_shrink_0()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.view_settings.curation_filter = "all".into();
@@ -264,7 +260,6 @@ pub fn render_library_toolbar(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) 
                     .gap(px(5.0))
                     .text_size(px(11.0))
                     .text_color(Theme::text())
-                    .cursor_pointer()
                     .flex_shrink_0()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.view_settings.format_filter = "all".into();
@@ -308,7 +303,6 @@ pub fn render_library_toolbar(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) 
                         .items_center()
                         .gap(px(5.0))
                         .text_size(px(11.0))
-                        .cursor_pointer()
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.view_settings.view_mode = "dynamic".into();
                             this.persist_view_settings();
@@ -346,7 +340,6 @@ pub fn render_library_toolbar(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) 
                         .items_center()
                         .gap(px(5.0))
                         .text_size(px(11.0))
-                        .cursor_pointer()
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.view_settings.view_mode = "grid".into();
                             this.persist_view_settings();
@@ -492,7 +485,6 @@ fn render_sort_popover(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) -> Div 
                     } else {
                         Theme::text_muted()
                     })
-                    .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.view_settings.sort = k.clone();
                         this.sort_popover_open = false;
@@ -706,7 +698,6 @@ fn render_filter_popover(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) -> Di
                                             Theme::text_faint()
                                         })
                                         .hover(|s| s.text_color(Theme::accent()))
-                                        .cursor_pointer()
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.view_settings.curation_filter =
                                                 if this.view_settings.curation_filter == key {
@@ -754,7 +745,6 @@ fn render_filter_popover(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) -> Di
                                 } else {
                                     Theme::panel_raised()
                                 })
-                                .cursor_pointer()
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.view_settings.curation_filter =
                                         if this.view_settings.curation_filter == key {

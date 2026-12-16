@@ -357,6 +357,7 @@ pub struct DevelopState {
     pub zoom_gen: u64,
     pub is_panning: bool,
     pub drag_mode: Option<DevelopDragMode>,
+    pub hovered_crop_handle: Option<CropDragHandle>,
     pub last_viewport: Option<Bounds<Pixels>>,
     pub last_scale_factor: f32,
     pub canvas_tool: CanvasTool,
@@ -441,6 +442,7 @@ impl Default for DevelopState {
             zoom_gen: 0,
             is_panning: false,
             drag_mode: None,
+            hovered_crop_handle: None,
             last_viewport: None,
             last_scale_factor: 1.0,
             canvas_tool: CanvasTool::None,
@@ -1253,8 +1255,9 @@ impl DarkroomApp {
                 for id in ids {
                     let aspect = app.entry_aspect_ratio(id);
                     let next_sum = sum_aspect + aspect;
-                    let gaps_w = (cur.len() as f32) * gap;
-                    if !cur.is_empty() && next_sum * thumb_size + gaps_w > avail_w * 1.08 {
+                    let next_gaps = (cur.len() as f32) * gap;
+                    // Exact Tauri packDynamicRows trigger: break row once target-height width exceeds avail_w
+                    if !cur.is_empty() && next_sum * thumb_size + next_gaps > avail_w {
                         packed.push(std::mem::take(&mut cur));
                         sum_aspect = aspect;
                         cur.push((id.clone(), aspect));
@@ -1270,22 +1273,36 @@ impl DarkroomApp {
                 let packed_len = packed.len();
                 for (ri, row_items) in packed.into_iter().enumerate() {
                     let is_last = ri + 1 == packed_len;
-                    let aspect_sum: f32 = row_items.iter().map(|(_, a)| *a).sum();
+                    let aspect_sum: f32 = row_items.iter().map(|(_, a)| *a).sum::<f32>().max(0.25);
                     let gaps_w = (row_items.len().saturating_sub(1) as f32) * gap;
-                    let row_h = if is_last && aspect_sum * thumb_size + gaps_w < avail_w * 0.72 {
-                        thumb_size
+                    let is_last_short =
+                        is_last && (aspect_sum * thumb_size + gaps_w) < avail_w * 0.85;
+                    let row_h = if is_last_short {
+                        thumb_size.min((avail_w - gaps_w) / aspect_sum).round().max(64.0)
                     } else {
-                        ((avail_w - gaps_w) / aspect_sum.max(0.5))
-                            .clamp(thumb_size * 0.72, thumb_size * 1.18)
+                        ((avail_w - gaps_w) / aspect_sum)
+                            .clamp(thumb_size * 0.55, thumb_size * 1.85)
+                            .round()
+                            .max(64.0)
                     };
                     let row_ix = rows.len();
-                    let items: Vec<(String, f32)> = row_items
+                    let mut items: Vec<(String, f32)> = row_items
                         .into_iter()
                         .map(|(eid, aspect)| {
                             entry_row.insert(eid.clone(), row_ix);
-                            (eid, (row_h * aspect).max(72.0))
+                            (eid, (row_h * aspect).round().max(48.0))
                         })
                         .collect();
+                    // Absorb integer rounding remainder into the last tile so justified rows align flush right
+                    if !is_last_short && !items.is_empty() {
+                        let used_w: f32 = items.iter().map(|(_, w)| *w).sum::<f32>() + gaps_w;
+                        let rem = (avail_w.floor() - used_w).round();
+                        if rem.abs() <= 48.0
+                            && let Some(last) = items.last_mut()
+                        {
+                            last.1 = (last.1 + rem).max(48.0);
+                        }
+                    }
                     rows.push(GridLayoutRow {
                         section_header: if ri == 0 {
                             Some((header.clone(), frame_count))
@@ -1346,8 +1363,9 @@ impl DarkroomApp {
                 );
             }
         } else {
-            let cell_size =
-                ((avail_w - (cols.saturating_sub(1) as f32) * gap) / cols as f32).max(100.0);
+            let cell_size = ((avail_w - (cols.saturating_sub(1) as f32) * gap) / cols as f32)
+                .floor()
+                .max(100.0);
             for chunk in self.query_result.visible_entry_ids.chunks(cols) {
                 let row_ix = rows.len();
                 let items: Vec<(String, f32)> = chunk
@@ -1390,19 +1408,13 @@ impl DarkroomApp {
     }
 
     pub fn entry_aspect_ratio(&self, entry_id: &str) -> f32 {
+        // Read strictly from UI-synchronized `entry_aspect_ratios` (populated on oriented thumbnail decode)
+        // so `grid_aspect_gen` reliably detects portrait vs landscape changes and triggers reflow.
         self.entry_aspect_ratios
             .get(entry_id)
             .copied()
-            .or_else(|| self.pipeline.cached_aspect_ratio(entry_id))
-            .or_else(|| {
-                self.entry_by_id(entry_id)
-                    .and_then(|e| match (e.width, e.height) {
-                        (Some(w), Some(h)) if w > 0 && h > 0 => Some(w as f32 / h as f32),
-                        _ => None,
-                    })
-            })
-            .unwrap_or(1.5)
-            .clamp(0.55, 2.5)
+            .unwrap_or(1.0)
+            .clamp(0.35, 3.5)
     }
 
     pub fn entry_by_id(&self, id: &str) -> Option<&CatalogEntry> {
@@ -2827,10 +2839,10 @@ impl DarkroomApp {
                 match res {
                     Ok(frame) => {
                         if frame.width > 0 && frame.height > 0 {
-                            let new_ar = (frame.width as f32 / frame.height as f32).clamp(0.55, 2.5);
+                            let new_ar = (frame.width as f32 / frame.height as f32).clamp(0.35, 3.5);
                             let prev_ar = app.entry_aspect_ratio(&entry.id);
                             app.entry_aspect_ratios.insert(entry.id.clone(), new_ar);
-                            if (new_ar - prev_ar).abs() > 0.02 {
+                            if (new_ar - prev_ar).abs() > 0.01 {
                                 app.grid_aspect_gen = app.grid_aspect_gen.wrapping_add(1);
                             }
                         }
@@ -2936,6 +2948,7 @@ impl DarkroomApp {
         self.develop.zoom_gen = self.develop.zoom_gen.wrapping_add(1);
         self.develop.is_panning = false;
         self.develop.drag_mode = None;
+        self.develop.hovered_crop_handle = None;
         self.develop.canvas_tool = CanvasTool::None;
         self.develop.source = None;
         self.develop.full_source = None;

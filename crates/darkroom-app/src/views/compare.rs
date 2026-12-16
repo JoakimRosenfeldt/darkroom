@@ -264,7 +264,6 @@ pub fn render_compare_view(
                         .gap(px(4.0))
                         .text_size(px(12.0))
                         .text_color(Theme::text_muted())
-                        .cursor_pointer()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(dev_id) = return_dev.clone() {
                                 this.compare.return_to_develop_id = None;
@@ -309,7 +308,6 @@ pub fn render_compare_view(
                         })
                         .hover(|s| s.bg(Theme::panel_hover()).text_color(Theme::text()))
                         .text_size(px(11.0))
-                        .cursor_pointer()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.apply_curation_patch(vec![act_p.clone()], Some("pick"), None, None, cx);
                         }))
@@ -333,7 +331,6 @@ pub fn render_compare_view(
                         })
                         .hover(|s| s.bg(Theme::panel_hover()).text_color(Theme::text()))
                         .text_size(px(11.0))
-                        .cursor_pointer()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.apply_curation_patch(vec![act_x.clone()], Some("reject"), None, None, cx);
                         }))
@@ -357,7 +354,6 @@ pub fn render_compare_view(
                                     Theme::text_faint()
                                 })
                                 .hover(|s| s.text_color(Theme::accent()))
-                                .cursor_pointer()
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     let next = if cur_rating == star { 0 } else { star };
                                     this.apply_curation_patch(vec![a.clone()], None, Some(next), None, cx);
@@ -380,7 +376,6 @@ pub fn render_compare_view(
                                 .bg(Theme::color_label(lbl))
                                 .border_2()
                                 .border_color(if active { Theme::text() } else { Theme::toolbar() })
-                                .cursor_pointer()
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.toggle_color_label(lbl, cx);
                                 }))
@@ -596,7 +591,7 @@ fn render_compare_pane(
     } else if zoom > 1.01 {
         CursorStyle::OpenHand
     } else {
-        CursorStyle::PointingHand
+        CursorStyle::Arrow
     };
 
     div()

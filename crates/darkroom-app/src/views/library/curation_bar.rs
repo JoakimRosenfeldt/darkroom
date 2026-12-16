@@ -55,7 +55,6 @@ pub fn render_curation_bar(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) -> 
                                 .py(px(5.0))
                                 .rounded(px(6.0))
                                 .text_size(px(11.0))
-                                .cursor_pointer()
                                 .bg(if meta.pick == "pick" {
                                     Theme::pick_bg()
                                 } else {
@@ -93,7 +92,6 @@ pub fn render_curation_bar(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) -> 
                                 .py(px(5.0))
                                 .rounded(px(6.0))
                                 .text_size(px(11.0))
-                                .cursor_pointer()
                                 .bg(if meta.pick == "reject" {
                                     Theme::red_bg()
                                 } else {
@@ -131,7 +129,6 @@ pub fn render_curation_bar(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) -> 
                                 .py(px(5.0))
                                 .rounded(px(6.0))
                                 .text_size(px(11.0))
-                                .cursor_pointer()
                                 .bg(if meta.pick == "none" {
                                     Theme::selection()
                                 } else {
@@ -180,7 +177,6 @@ pub fn render_curation_bar(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) -> 
                                     Theme::text_faint()
                                 })
                                 .hover(|s| s.text_color(Theme::accent()))
-                                .cursor_pointer()
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     let next = if cur_rating == star { 0 } else { star };
                                     this.apply_curation_patch(s_ids.clone(), None, Some(next), None, cx);
@@ -198,7 +194,6 @@ pub fn render_curation_bar(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) -> 
                                     .text_size(px(11.0))
                                     .text_color(Theme::text_faint())
                                     .hover(|s| s.bg(Theme::panel_hover()).text_color(Theme::text()))
-                                    .cursor_pointer()
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.apply_curation_patch(sel_r0.clone(), None, Some(0), None, cx);
                                     }))
@@ -227,7 +222,6 @@ pub fn render_curation_bar(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) -> 
                                 } else {
                                     Theme::toolbar()
                                 })
-                                .cursor_pointer()
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.toggle_color_label(lbl, cx);
                                 }))
@@ -259,7 +253,6 @@ pub fn render_curation_bar(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) -> 
                         .flex()
                         .items_center()
                         .gap(px(6.0))
-                        .cursor_pointer()
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.modal_name_input.update(cx, |i, cx| i.clear(cx));
                             this.album_picker_open = true;

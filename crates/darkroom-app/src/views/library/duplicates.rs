@@ -398,7 +398,7 @@ pub fn render_duplicate_workspace(
                                     } else {
                                         meta_parts.join(" · ")
                                     };
-                                    let thumb = app.thumbnail_for(mid, 128);
+                                    let thumb = app.thumbnail_for(mid, 384);
                                     let gk = gkey.clone();
                                     let m_click = mid.clone();
 
@@ -423,7 +423,6 @@ pub fn render_duplicate_workspace(
                                         .flex()
                                         .items_center()
                                         .gap(px(12.0))
-                                        .cursor_pointer()
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.duplicate_keepers
                                                 .insert(gk.clone(), m_click.clone());

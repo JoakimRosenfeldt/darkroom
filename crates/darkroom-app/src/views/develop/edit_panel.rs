@@ -2198,7 +2198,6 @@ fn render_masking_section(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) -> D
                                 .text_size(px(12.0))
                                 .text_color(if m.enabled { Theme::text() } else { Theme::text_faint() })
                                 .truncate()
-                                .cursor_pointer()
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.develop.selected_mask_id = Some(mid_sel.clone());
                                     cx.notify();
@@ -2492,7 +2491,6 @@ fn render_masking_section(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) -> D
                                     .bg(gpui::rgb(hex))
                                     .border_1()
                                     .border_color(Theme::border())
-                                    .cursor_pointer()
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         let target = t_sw.clone();
                                         this.update_develop_doc(true, |d| {
@@ -2651,7 +2649,6 @@ fn render_cleanup_section(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) -> D
                         .flex_1()
                         .text_size(px(11.5))
                         .text_color(if enabled { Theme::text() } else { Theme::text_faint() })
-                        .cursor_pointer()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.develop.selected_cleanup_id = Some(cid_sel.clone());
                             cx.notify();
@@ -2872,7 +2869,6 @@ fn render_advanced_drawer(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) -> D
                 .text_size(px(10.5))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(Theme::text_dim())
-                .cursor_pointer()
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.develop.advanced_open = !this.develop.advanced_open;
                     cx.notify();

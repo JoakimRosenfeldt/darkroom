@@ -3,7 +3,7 @@ use std::rc::Rc;
 use std::sync::{Mutex, OnceLock};
 
 use gpui::{
-    App, Bounds, CursorStyle, DispatchPhase, Div, ElementId, Hsla, InteractiveElement, MouseButton,
+    App, Bounds, DispatchPhase, Div, ElementId, Hsla, InteractiveElement, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Styled, Window, canvas,
     div, prelude::*, px, rgb, rgb_to_hsla, size,
 };
@@ -327,27 +327,54 @@ pub fn develop_slider_row(
     )
     .size_full();
 
+    let label_group: gpui::SharedString = format!("sld-lbl-{}", props.id).into();
     let mut label_el = div()
         .id(label_id)
+        .group(label_group.clone())
         .w(px(92.0))
+        .h(px(18.0))
         .flex_shrink_0()
+        .relative()
         .text_size(px(11.0))
         .text_color(if is_modified {
             Theme::text()
         } else {
             Theme::text_muted()
-        })
-        .truncate();
+        });
 
     if !disabled {
         label_el = label_el
-            .cursor_pointer()
-            .hover(|s| s.text_color(Theme::accent()))
             .on_click(move |_, window, cx| {
                 commit_reset(reset_value, window, cx);
-            });
+            })
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .overflow_hidden()
+                    .group_hover(label_group.clone(), |s| s.opacity(0.0))
+                    .child(div().truncate().child(props.label)),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .opacity(0.0)
+                    .text_color(Theme::text())
+                    .group_hover(label_group, |s| s.opacity(1.0))
+                    .child("Reset"),
+            );
+    } else {
+        label_el = label_el
+            .flex()
+            .items_center()
+            .truncate()
+            .child(props.label);
     }
-    label_el = label_el.child(props.label);
 
     let mut track_el = div()
         .id(track_id)
@@ -358,7 +385,6 @@ pub fn develop_slider_row(
 
     if !disabled {
         track_el = track_el
-            .cursor(CursorStyle::ResizeLeftRight)
             .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, window, cx| {
                 cx.stop_propagation();
                 if ev.click_count >= 2 {
@@ -523,7 +549,6 @@ pub fn thin_slider(
 
     if !disabled {
         inner = inner
-            .cursor(CursorStyle::ResizeLeftRight)
             .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, window, cx| {
                 cx.stop_propagation();
                 let clicked = {

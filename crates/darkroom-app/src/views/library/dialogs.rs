@@ -136,7 +136,6 @@ pub fn render_context_menu(
                                     .h(px(14.0))
                                     .rounded(px(3.0))
                                     .bg(Theme::color_label(lbl))
-                                    .cursor_pointer()
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.context_menu = None;
                                         this.toggle_color_label(lbl, cx);
@@ -343,7 +342,6 @@ pub fn render_album_picker(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) -> 
                         .flex()
                         .items_center()
                         .gap(px(8.0))
-                        .cursor_pointer()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.add_entries_to_album(&aid, &s, cx);
                             this.modal_name_input.update(cx, |i, cx| i.clear(cx));
@@ -395,7 +393,6 @@ pub fn render_album_picker(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) -> 
                             .flex()
                             .items_center()
                             .gap(px(8.0))
-                            .cursor_pointer()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let id = this.create_collection("album", q_create.clone(), None, cx);
                                 let ids = this.selected_entry_ids.clone();
@@ -490,7 +487,6 @@ fn remove_action_row(
         .flex()
         .items_start()
         .gap(px(10.0))
-        .cursor_pointer()
         .child(div().pt(px(2.0)).child(icon(ic, 14.0, icon_col)))
         .child(
             div()
@@ -1470,7 +1466,6 @@ pub fn render_metadata_batch_dialog(
                                 .flex()
                                 .items_center()
                                 .gap(px(8.0))
-                                .cursor_pointer()
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.metadata_batch.publish_after_save =
                                         !this.metadata_batch.publish_after_save;
@@ -2100,7 +2095,6 @@ pub fn render_smart_album_editor(
                                 .flex()
                                 .items_center()
                                 .justify_between()
-                                .cursor_pointer()
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.smart_album_active_rule = ri;
                                     this.smart_album_field = f_copy.clone();

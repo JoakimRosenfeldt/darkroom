@@ -31,8 +31,15 @@ pub fn render_photo_grid(
     window: &mut Window,
     cx: &mut Context<DarkroomApp>,
 ) -> Div {
-    let win_w: f32 = window.viewport_size().width.into();
-    let avail_w = (win_w - 64.0 - 248.0 - 32.0).max(320.0);
+    let measured_w: f32 = app.grid_list_state.viewport_bounds().size.width.into();
+    let avail_w = if measured_w > 100.0 {
+        (measured_w - 32.0).max(320.0)
+    } else {
+        // First frame before ListState has measured its viewport: schedule one frame to snap cleanly
+        window.request_animation_frame();
+        let win_w: f32 = window.viewport_size().width.into();
+        (win_w - 64.0 - 248.0 - 32.0).max(320.0)
+    };
     let thumb_size = app.view_settings.thumb_size.clamp(120, 320) as f32;
     let thumb_edge = quantized_thumb_edge(thumb_size);
 
@@ -51,6 +58,7 @@ pub fn render_photo_grid(
             .child("No photos match the current filters");
     }
 
+    let total_rows = app.grid_rows.len();
     let entity = cx.entity().clone();
     div().size_full().child(
         list(app.grid_list_state.clone(), move |row_ix, _window, cx| {
@@ -79,15 +87,19 @@ pub fn render_photo_grid(
                     })
                     .collect();
 
+                let is_first = row_ix == 0;
+                let is_last = row_ix + 1 == total_rows;
+                let bottom_pad = if is_last { 16.0 } else { row.gap };
+
                 let row_el = div()
                     .w_full()
-                    .pb(px(row.gap))
+                    .pb(px(bottom_pad))
                     .flex()
                     .items_start()
                     .gap(px(row.gap))
                     .children(tiles);
 
-                if let Some((header, frame_count)) = row.section_header {
+                let content = if let Some((header, frame_count)) = row.section_header {
                     let frame_label = if frame_count == 1 {
                         "1 frame".to_owned()
                     } else {
@@ -95,7 +107,13 @@ pub fn render_photo_grid(
                     };
                     div()
                         .w_full()
-                        .pt(px(if row.is_section_gap { 14.0 } else { 2.0 }))
+                        .pt(px(if is_first {
+                            14.0
+                        } else if row.is_section_gap {
+                            14.0
+                        } else {
+                            2.0
+                        }))
                         .flex()
                         .flex_col()
                         .gap(px(8.0))
@@ -124,15 +142,19 @@ pub fn render_photo_grid(
                                 ),
                         )
                         .child(row_el)
-                        .into_any_element()
                 } else {
-                    row_el.into_any_element()
-                }
+                    div()
+                        .w_full()
+                        .when(is_first, |el| el.pt(px(14.0)))
+                        .child(row_el)
+                };
+
+                // Apply exact symmetrical 16px horizontal margins inside every list item
+                // so headers and justified rows align flush with the Library toolbar.
+                content.px(px(16.0)).into_any_element()
             })
         })
-        .size_full()
-        .px(px(16.0))
-        .py(px(14.0)),
+        .size_full(),
     )
 }
 
@@ -228,7 +250,6 @@ fn render_photo_tile(
         })
         .overflow_hidden()
         .relative()
-        .cursor_pointer()
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, ev: &MouseDownEvent, _window, cx| {

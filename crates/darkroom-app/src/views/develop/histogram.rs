@@ -234,7 +234,6 @@ pub fn render_histogram_panel(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) 
                     .justify_between()
                     .text_size(px(11.0))
                     .text_color(Theme::text_faint())
-                    .cursor_pointer()
                     .hover(|s| s.text_color(Theme::text_muted()))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.develop.clip_details_open = !this.develop.clip_details_open;

@@ -143,14 +143,37 @@ pub fn render_develop_canvas(
     let is_zoomed = zoom > 1.01;
     let is_panning = app.develop.is_panning;
 
-    let cursor_style = if is_tool_mode || canvas_tool != CanvasTool::None {
+    let cursor_style = if panel_mode == DevelopPanelMode::Crop {
+        let active_handle = match &app.develop.drag_mode {
+            Some(DevelopDragMode::Crop { handle, .. }) => Some((*handle, true)),
+            _ => app.develop.hovered_crop_handle.map(|h| (h, false)),
+        };
+        match active_handle {
+            Some((CropDragHandle::NW | CropDragHandle::SE, _)) => {
+                CursorStyle::ResizeUpLeftDownRight
+            }
+            Some((CropDragHandle::NE | CropDragHandle::SW, _)) => {
+                CursorStyle::ResizeUpRightDownLeft
+            }
+            Some((CropDragHandle::N | CropDragHandle::S, _)) => CursorStyle::ResizeUpDown,
+            Some((CropDragHandle::E | CropDragHandle::W, _)) => CursorStyle::ResizeLeftRight,
+            Some((CropDragHandle::Move, true)) => CursorStyle::ClosedHand,
+            Some((CropDragHandle::Move, false)) => CursorStyle::OpenHand,
+            None => CursorStyle::Arrow,
+        }
+    } else if canvas_tool != CanvasTool::None
+        || matches!(
+            panel_mode,
+            DevelopPanelMode::Masking | DevelopPanelMode::Cleanup
+        )
+    {
         CursorStyle::Crosshair
     } else if is_panning {
         CursorStyle::ClosedHand
     } else if is_zoomed {
         CursorStyle::OpenHand
     } else {
-        CursorStyle::PointingHand
+        CursorStyle::Arrow
     };
 
     let perf_label = if app.develop.last_render_ms > 0.0 {
@@ -358,16 +381,6 @@ pub fn render_develop_canvas(
             }),
         )
         .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _window, cx| {
-            let Some(mode) = this.develop.drag_mode.clone() else {
-                return;
-            };
-            if !ev.dragging() {
-                if let Some(m) = this.develop.drag_mode.take() {
-                    this.develop.is_panning = false;
-                    finish_canvas_drag(this, m, cx);
-                }
-                return;
-            }
             let Some(vp) = this.develop.last_viewport else {
                 return;
             };
@@ -382,6 +395,31 @@ pub fn render_develop_canvas(
             let px_y: f32 = ev.position.y.into();
             let nx = ((px_x - rx) / rw.max(1.0)).clamp(0.0, 1.0) as f64;
             let ny = ((px_y - ry) / rh.max(1.0)).clamp(0.0, 1.0) as f64;
+
+            let Some(mode) = this.develop.drag_mode.clone() else {
+                // Track hovered Crop handle for Lightroom-style directional resize/hand cursors
+                if this.develop.panel_mode == DevelopPanelMode::Crop {
+                    let c = &this.develop.doc.geometry.crop;
+                    let inside_img = px_x >= rx && px_x <= rx + rw && px_y >= ry && px_y <= ry + rh;
+                    let next_hover = if inside_img {
+                        hit_test_crop_handle(nx, ny, c.x, c.y, c.width, c.height)
+                    } else {
+                        None
+                    };
+                    if this.develop.hovered_crop_handle != next_hover {
+                        this.develop.hovered_crop_handle = next_hover;
+                        cx.notify();
+                    }
+                }
+                return;
+            };
+            if !ev.dragging() {
+                if let Some(m) = this.develop.drag_mode.take() {
+                    this.develop.is_panning = false;
+                    finish_canvas_drag(this, m, cx);
+                }
+                return;
+            }
 
             match mode {
                 DevelopDragMode::ZoomOrPan {
