@@ -22,7 +22,7 @@ use darkroom_engine::v3::{
 use darkroom_engine::{Backend, user_data_path};
 use gpui::{
     AppContext, Bounds, Context, Entity, FocusHandle, Focusable, ListAlignment, ListOffset,
-    ListState, Pixels, Point, RenderImage, Window, px,
+    ListState, Pixels, Point, RenderImage, ScrollHandle, Window, px,
 };
 
 pub const ZOOM_ANIMATION_MS: f32 = 180.0;
@@ -360,6 +360,8 @@ pub struct DevelopState {
     pub hovered_crop_handle: Option<CropDragHandle>,
     pub last_viewport: Option<Bounds<Pixels>>,
     pub last_scale_factor: f32,
+    pub filmstrip_scroll: ScrollHandle,
+    pub filmstrip_scroll_pending: bool,
     pub canvas_tool: CanvasTool,
     pub mask_overlay_visible: bool,
     pub selected_mask_id: Option<String>,
@@ -445,6 +447,8 @@ impl Default for DevelopState {
             hovered_crop_handle: None,
             last_viewport: None,
             last_scale_factor: 1.0,
+            filmstrip_scroll: ScrollHandle::new(),
+            filmstrip_scroll_pending: false,
             canvas_tool: CanvasTool::None,
             mask_overlay_visible: true,
             selected_mask_id: None,
@@ -2949,6 +2953,7 @@ impl DarkroomApp {
         self.develop.is_panning = false;
         self.develop.drag_mode = None;
         self.develop.hovered_crop_handle = None;
+        self.develop.filmstrip_scroll_pending = true;
         self.develop.canvas_tool = CanvasTool::None;
         self.develop.source = None;
         self.develop.full_source = None;

@@ -1,5 +1,7 @@
 use darkroom_engine::v3::DevelopDocumentV3;
-use gpui::{Context, Div, ImageSource, ObjectFit, Window, div, img, prelude::*, px};
+use gpui::{
+    Context, Div, ImageSource, ObjectFit, ScrollWheelEvent, Window, div, img, point, prelude::*, px,
+};
 use serde_json::json;
 
 use crate::state::app_state::{
@@ -894,12 +896,170 @@ fn render_filmstrip(
     cur_idx: usize,
     cx: &mut Context<DarkroomApp>,
 ) -> Div {
-    let start = cur_idx.saturating_sub(12);
-    let end = (cur_idx + 13).min(ordered_ids.len());
-    let slice = &ordered_ids[start..end];
-    for id in slice {
+    const TILE_H: f32 = 76.0;
+    const TILE_GAP: f32 = 8.0;
+    const OVERSCAN_PX: f32 = 640.0;
+
+    // Compute exact horizontal positions for ALL photos using each photo's true aspect ratio
+    let mut positions: Vec<(f32, f32)> = Vec::with_capacity(ordered_ids.len());
+    let mut cursor_x = 0.0f32;
+    for (i, id) in ordered_ids.iter().enumerate() {
+        let ar = app.entry_aspect_ratio(id).clamp(0.45, 2.2);
+        let w = (TILE_H * ar).round().clamp(42.0, 168.0);
+        positions.push((cursor_x, w));
+        cursor_x += w;
+        if i + 1 < ordered_ids.len() {
+            cursor_x += TILE_GAP;
+        }
+    }
+    let total_w = cursor_x.max(1.0);
+
+    let measured_vp_w: f32 = app.develop.filmstrip_scroll.bounds().size.width.into();
+    let vp_w = if measured_vp_w > 64.0 {
+        measured_vp_w
+    } else {
+        1100.0
+    };
+
+    // Keep the newly selected photo centered/visible when switching active photos,
+    // while allowing unrestricted free scrolling anywhere across the full library.
+    if app.develop.filmstrip_scroll_pending {
+        app.develop.filmstrip_scroll_pending = false;
+        if let Some(&(item_x, item_w)) = positions.get(cur_idx) {
+            let cur_scroll_x = (-f32::from(app.develop.filmstrip_scroll.offset().x)).max(0.0);
+            let in_view = item_x >= cur_scroll_x + 24.0
+                && (item_x + item_w) <= cur_scroll_x + vp_w - 24.0;
+            if !in_view {
+                let max_scroll = (total_w - vp_w).max(0.0);
+                let target_scroll = (item_x + item_w * 0.5 - vp_w * 0.5).clamp(0.0, max_scroll);
+                app.develop
+                    .filmstrip_scroll
+                    .set_offset(point(px(-target_scroll), px(0.0)));
+            }
+        }
+    }
+
+    let scroll_x = (-f32::from(app.develop.filmstrip_scroll.offset().x)).max(0.0);
+    let vis_start_x = (scroll_x - OVERSCAN_PX).max(0.0);
+    let vis_end_x = scroll_x + vp_w + OVERSCAN_PX;
+
+    let first_vis = positions.partition_point(|&(x, w)| x + w < vis_start_x);
+    let last_vis = positions.partition_point(|&(x, _)| x <= vis_end_x);
+
+    for id in &ordered_ids[first_vis..last_vis] {
         app.ensure_thumbnail(id, 384, cx);
     }
+
+    let visible_tiles: Vec<gpui::AnyElement> = (first_vis..last_vis)
+        .map(|i| {
+            let id = &ordered_ids[i];
+            let (tile_x, tile_w) = positions[i];
+            let is_active = id == active_id;
+            let thumb = app.thumbnail_for(id, 384);
+            let meta = app.entry_metadata.get(id);
+            let pick = meta.map_or("none", |m| m.pick.as_str());
+            let rating = meta.map_or(0, |m| m.rating);
+            let color = meta.and_then(|m| m.color_label.as_deref());
+            let is_missing = app.entry_by_id(id).is_some_and(|e| e.health != "present");
+            let id_click = id.clone();
+            let ord_click = ordered_ids.to_vec();
+
+            div()
+                .id(gpui::ElementId::Name(format!("fs-tile-{id}").into()))
+                .absolute()
+                .left(px(tile_x))
+                .top_0()
+                .w(px(tile_w))
+                .h(px(TILE_H))
+                .rounded(px(6.0))
+                .bg(Theme::canvas())
+                .border_2()
+                .border_color(if is_active {
+                    Theme::accent()
+                } else {
+                    Theme::border_subtle()
+                })
+                .overflow_hidden()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.open_in_develop(id_click.clone(), Some(ord_click.clone()), cx);
+                }))
+                .child(if is_missing {
+                    div()
+                        .size_full()
+                        .bg(Theme::panel_raised())
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(9.5))
+                        .text_color(Theme::amber_text())
+                        .child("Missing")
+                        .into_any_element()
+                } else if let Some(ri) = thumb {
+                    img(ImageSource::Render(ri))
+                        .size_full()
+                        .object_fit(ObjectFit::Cover)
+                        .into_any_element()
+                } else {
+                    div().size_full().bg(Theme::panel_raised()).into_any_element()
+                })
+                .when(pick == "reject", |el| {
+                    el.child(div().absolute().inset_0().bg(Theme::rejected_scrim()))
+                })
+                // Compact top-left color + pick indicator
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(4.0))
+                        .left(px(4.0))
+                        .flex()
+                        .gap(px(3.0))
+                        .when_some(color, |el, lbl| {
+                            el.child(
+                                div()
+                                    .w(px(6.0))
+                                    .h(px(6.0))
+                                    .rounded(px(1.5))
+                                    .bg(Theme::color_label(lbl)),
+                            )
+                        })
+                        .when(pick == "pick", |el| {
+                            el.child(
+                                div()
+                                    .w(px(6.0))
+                                    .h(px(6.0))
+                                    .rounded_full()
+                                    .bg(Theme::pick_text()),
+                            )
+                        })
+                        .when(pick == "reject", |el| {
+                            el.child(
+                                div()
+                                    .w(px(6.0))
+                                    .h(px(6.0))
+                                    .rounded_full()
+                                    .bg(Theme::red_text()),
+                            )
+                        }),
+                )
+                // Compact bottom-right rating
+                .when(rating > 0, |el| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .bottom(px(3.0))
+                            .right(px(3.0))
+                            .px(px(4.0))
+                            .rounded(px(3.0))
+                            .bg(Theme::badge_scrim())
+                            .text_size(px(8.5))
+                            .font_family(Theme::mono_font())
+                            .text_color(Theme::accent())
+                            .child(format!("{rating}★")),
+                    )
+                })
+                .into_any_element()
+        })
+        .collect();
 
     div()
         .h(px(104.0))
@@ -912,7 +1072,7 @@ fn render_filmstrip(
         .px(px(10.0))
         .flex()
         .items_center()
-        .gap(px(8.0))
+        .gap(px(6.0))
         // 52px stacked Prev/Next column matching Filmstrip.tsx
         .child(
             div()
@@ -938,126 +1098,91 @@ fn render_filmstrip(
                         })),
                 ),
         )
-        // Scrollable horizontal strip (clamped inside flex-1 min-w-0 wrapper so right counter never clips)
+        // Left quick-scroll chevron (matches Filmstrip.tsx)
+        .child(
+            div()
+                .id("fs-scroll-left")
+                .w(px(22.0))
+                .h(px(76.0))
+                .flex_shrink_0()
+                .rounded(px(4.0))
+                .hover(|s| s.bg(Theme::panel_raised()).text_color(Theme::text()))
+                .flex()
+                .items_center()
+                .justify_center()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let cur_x: f32 = this.develop.filmstrip_scroll.offset().x.into();
+                    let next_x = (cur_x + 360.0).min(0.0);
+                    this.develop
+                        .filmstrip_scroll
+                        .set_offset(point(px(next_x), px(0.0)));
+                    cx.notify();
+                }))
+                .child(icon(IconName::ChevronLeft, 12.0, Theme::text_dim())),
+        )
+        // Virtualized full-library horizontal strip (supports both trackpad X and mouse-wheel Y scrolling)
         .child(
             div()
                 .flex_1()
                 .min_w_0()
                 .h(px(84.0))
                 .overflow_hidden()
+                .on_scroll_wheel(cx.listener(move |this, ev: &ScrollWheelEvent, _, cx| {
+                    let delta = ev.delta.pixel_delta(px(28.0));
+                    let dx: f32 = delta.x.into();
+                    let dy: f32 = delta.y.into();
+                    if dy.abs() > dx.abs() && dy.abs() > 0.1 {
+                        let cur_x: f32 = this.develop.filmstrip_scroll.offset().x.into();
+                        let max_x = f32::from(this.develop.filmstrip_scroll.max_offset().x)
+                            .max((total_w - vp_w).max(0.0));
+                        let next_x = (cur_x + dy).clamp(-max_x, 0.0);
+                        this.develop
+                            .filmstrip_scroll
+                            .set_offset(point(px(next_x), px(0.0)));
+                    }
+                    cx.notify();
+                }))
                 .child(
                     div()
                         .id("filmstrip-scroll")
                         .size_full()
                         .overflow_x_scroll()
+                        .track_scroll(&app.develop.filmstrip_scroll)
                         .flex()
                         .items_center()
-                        .gap(px(8.0))
-                        .children(slice.iter().map(|id| {
-                    let is_active = id == active_id;
-                    let thumb = app.thumbnail_for(id, 384);
-                    let meta = app.entry_metadata.get(id);
-                    let pick = meta.map_or("none", |m| m.pick.as_str());
-                    let rating = meta.map_or(0, |m| m.rating);
-                    let color = meta.and_then(|m| m.color_label.as_deref());
-                    let is_missing = app.entry_by_id(id).is_some_and(|e| e.health != "present");
-                    let id_click = id.clone();
-                    let ord_click = ordered_ids.to_vec();
-
-                    div()
-                        .id(gpui::ElementId::Name(format!("fs-tile-{id}").into()))
-                        .w(px(76.0))
-                        .h(px(76.0))
-                        .flex_shrink_0()
-                        .rounded(px(6.0))
-                        .bg(Theme::canvas())
-                        .border_2()
-                        .border_color(if is_active {
-                            Theme::accent()
-                        } else {
-                            Theme::border_subtle()
-                        })
-                        .overflow_hidden()
-                        .relative()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.open_in_develop(id_click.clone(), Some(ord_click.clone()), cx);
-                        }))
-                        .child(if is_missing {
-                            div()
-                                .size_full()
-                                .bg(Theme::panel_raised())
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_size(px(9.5))
-                                .text_color(Theme::amber_text())
-                                .child("Missing")
-                                .into_any_element()
-                        } else if let Some(ri) = thumb {
-                            img(ImageSource::Render(ri))
-                                .size_full()
-                                .object_fit(ObjectFit::Cover)
-                                .into_any_element()
-                        } else {
-                            div().size_full().bg(Theme::panel_raised()).into_any_element()
-                        })
-                        .when(pick == "reject", |el| {
-                            el.child(div().absolute().inset_0().bg(Theme::rejected_scrim()))
-                        })
-                        // Compact top-left color + pick indicator
                         .child(
                             div()
-                                .absolute()
-                                .top(px(4.0))
-                                .left(px(4.0))
-                                .flex()
-                                .gap(px(3.0))
-                                .when_some(color, |el, lbl| {
-                                    el.child(
-                                        div()
-                                            .w(px(6.0))
-                                            .h(px(6.0))
-                                            .rounded(px(1.5))
-                                            .bg(Theme::color_label(lbl)),
-                                    )
-                                })
-                                .when(pick == "pick", |el| {
-                                    el.child(
-                                        div()
-                                            .w(px(6.0))
-                                            .h(px(6.0))
-                                            .rounded_full()
-                                            .bg(Theme::pick_text()),
-                                    )
-                                })
-                                .when(pick == "reject", |el| {
-                                    el.child(
-                                        div()
-                                            .w(px(6.0))
-                                            .h(px(6.0))
-                                            .rounded_full()
-                                            .bg(Theme::red_text()),
-                                    )
-                                }),
-                        )
-                        // Compact bottom-right rating
-                        .when(rating > 0, |el| {
-                            el.child(
-                                div()
-                                    .absolute()
-                                    .bottom(px(3.0))
-                                    .right(px(3.0))
-                                    .px(px(4.0))
-                                    .rounded(px(3.0))
-                                    .bg(Theme::badge_scrim())
-                                    .text_size(px(8.5))
-                                    .font_family(Theme::mono_font())
-                                    .text_color(Theme::accent())
-                                    .child(format!("{rating}★")),
-                            )
-                        })
-                })),
+                                .relative()
+                                .flex_shrink_0()
+                                .h(px(TILE_H))
+                                .w(px(total_w))
+                                .children(visible_tiles),
+                        ),
                 ),
+        )
+        // Right quick-scroll chevron (matches Filmstrip.tsx)
+        .child(
+            div()
+                .id("fs-scroll-right")
+                .w(px(22.0))
+                .h(px(76.0))
+                .flex_shrink_0()
+                .rounded(px(4.0))
+                .hover(|s| s.bg(Theme::panel_raised()).text_color(Theme::text()))
+                .flex()
+                .items_center()
+                .justify_center()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let cur_x: f32 = this.develop.filmstrip_scroll.offset().x.into();
+                    let max_x = f32::from(this.develop.filmstrip_scroll.max_offset().x)
+                        .max((total_w - vp_w).max(0.0));
+                    let next_x = (cur_x - 360.0).max(-max_x);
+                    this.develop
+                        .filmstrip_scroll
+                        .set_offset(point(px(next_x), px(0.0)));
+                    cx.notify();
+                }))
+                .child(icon(IconName::ChevronRight, 12.0, Theme::text_dim())),
         )
         // 2-line counter matching Filmstrip.tsx
         .child(
