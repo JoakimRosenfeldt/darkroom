@@ -60,9 +60,6 @@ fn open_main_window(
     // Activate AFTER the window exists so macOS brings the newly created window to front.
     cx.activate(true);
 
-    // On macOS, unbundled CLI binaries transition from Prohibited -> Regular activation policy
-    // inside `applicationDidFinishLaunching:`. Re-activating on the next main-loop turn ensures
-    // WindowServer has committed the policy change and raises the window above the terminal.
     let handle_for_activate = handle;
     cx.spawn(async move |cx| {
         let _ = cx.update(|cx| {
@@ -124,10 +121,22 @@ fn main() {
         }
         cx.on_action(|_: &QuitApp, cx| cx.quit());
         register_keybindings(cx);
-        install_app_menus(cx);
 
-        open_main_window(backend.clone(), pipeline.clone(), tokio_rt.clone(), cx)
-            .expect("Failed to open Darkroom window");
+        // Defer menu installation and window creation onto the foreground main-thread queue so
+        // `gpui_ce_macos`'s `did_finish_launching` returns and releases its `MacPlatform` mutex
+        // before `set_menus` / `open_window` acquire it (avoids an upstream `if let` lock
+        // lifetime deadlock in `gpui_ce_macos 0.3.0` on macOS).
+        let backend = backend.clone();
+        let pipeline = pipeline.clone();
+        let tokio_rt = tokio_rt.clone();
+        cx.spawn(async move |cx| {
+            let _ = cx.update(|cx| {
+                install_app_menus(cx);
+                open_main_window(backend, pipeline, tokio_rt, cx)
+                    .expect("Failed to open Darkroom window");
+            });
+        })
+        .detach();
     });
 
     backend_for_exit.shutdown();

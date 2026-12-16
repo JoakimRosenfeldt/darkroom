@@ -1,3 +1,5 @@
+#![allow(unexpected_cfgs)]
+
 use gpui::{App, KeyBinding, Menu, MenuItem, SystemMenuType, actions};
 
 actions!(
