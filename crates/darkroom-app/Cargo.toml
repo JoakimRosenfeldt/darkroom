@@ -1,0 +1,36 @@
+[package]
+name = "darkroom"
+version = "0.1.0"
+description = "Darkroom — native GPUI desktop photo library and RAW editor"
+edition = "2024"
+rust-version = "1.88"
+default-run = "darkroom"
+autobins = false
+
+[dependencies]
+darkroom-engine = { path = "../darkroom-engine" }
+gpui = { package = "gpui-ce", version = "0.3.0" }
+gpui_platform = { package = "gpui_ce_platform", version = "0.3.0", features = ["wayland", "x11"] }
+anyhow = "1"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+smallvec = "1.13"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
+uuid = { version = "1", features = ["v4"] }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+unicode-segmentation = "1.12"
+rfd = "0.15"
+open = "5"
+
+[features]
+diagnostics = ["darkroom-engine/diagnostics"]
+
+[[bin]]
+name = "darkroom"
+path = "src/main.rs"
+
+[[bin]]
+name = "darkroom-backend"
+path = "src/bin/backend.rs"
+required-features = ["diagnostics"]

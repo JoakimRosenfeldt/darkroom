@@ -1,0 +1,33 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/darkroom-engine",
+    "crates/darkroom-app",
+]
+default-members = ["crates/darkroom-app"]
+
+[patch.crates-io]
+libraw_rs_vendor = { path = "vendor/libraw_rs_vendor" }
+iptc = { path = "vendor/iptc" }
+
+[profile.dev.package.darkroom-engine]
+opt-level = 2
+
+[profile.dev.package.darkroom]
+opt-level = 2
+
+[profile.dev.package.libraw_rs_vendor]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+
+[profile.release.package.darkroom-engine]
+codegen-units = 16
+incremental = true
+
+[profile.release.package.darkroom]
+codegen-units = 16
+incremental = true
