@@ -1,76 +1,24 @@
-use std::sync::{Arc, Mutex};
-
 use darkroom_engine::image_pipeline::DETAIL_TILE_EDGE;
 use darkroom_engine::v3::document::{
     BrushAutoMask, BrushStroke, CleanupComponent, CleanupEllipse, LocalAdjustmentValues,
     LocalMaskV3, MaskExpression, MaskSource, Point2, PointColorAdjustment, RepairSource,
 };
-use darkroom_engine::v3::{
-    CanonicalGeometry, cropped_output_dimensions, propose_neutral_white_balance,
-};
+use darkroom_engine::v3::propose_neutral_white_balance;
 use gpui::{
-    Bounds, Context, Corners, Div, MouseButton, MouseDownEvent, MouseMoveEvent, PathBuilder,
-    Pixels, Point, ScrollDelta, ScrollWheelEvent, Stateful, canvas, div, point, prelude::*, px,
+    Bounds, Context, Corners, CursorStyle, Div, MouseButton, MouseDownEvent, MouseMoveEvent,
+    PathBuilder, Pixels, ScrollWheelEvent, Stateful, Window, canvas, div, point, prelude::*, px,
     size,
 };
 
-use crate::state::app_state::{CanvasTool, DarkroomApp, DevelopPanelMode};
+use crate::state::app_state::{
+    CanvasTool, CropDragHandle, DarkroomApp, DevelopDragMode, DevelopPanelMode,
+    fit_image_in_viewport,
+};
 use crate::ui::theme::Theme;
 use crate::ui::widgets::ghost_button;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum CropDragHandle {
-    Move,
-    NW,
-    N,
-    NE,
-    E,
-    SE,
-    S,
-    SW,
-    W,
-}
-
-#[derive(Clone)]
-enum CanvasDragMode {
-    Pan {
-        start: Point<Pixels>,
-        orig_pan: (f32, f32),
-    },
-    Crop {
-        handle: CropDragHandle,
-        start_norm: (f64, f64),
-        orig_crop: (f64, f64, f64, f64),
-    },
-    BrushStroke {
-        mask_id: String,
-    },
-    LinearGradient {
-        mask_id: String,
-    },
-    RadialGradient {
-        mask_id: String,
-        center: (f64, f64),
-    },
-    CleanupDrag {
-        comp_id: String,
-        is_source: bool,
-        center: (f64, f64),
-    },
-}
-
 fn fit_image_size(viewport: Bounds<Pixels>, img_w: f32, img_h: f32) -> (f32, f32) {
-    let vw: f32 = viewport.size.width.into();
-    let vh: f32 = viewport.size.height.into();
-    let aspect = (img_w / img_h.max(1.0)).max(0.05);
-    let pad = 24.0f32;
-    let avail_w = (vw - pad * 2.0).max(32.0);
-    let avail_h = (vh - pad * 2.0).max(32.0);
-    if avail_w / avail_h > aspect {
-        (avail_h * aspect, avail_h)
-    } else {
-        (avail_w, avail_w / aspect)
-    }
+    fit_image_in_viewport(viewport, img_w, img_h, 24.0)
 }
 
 fn compute_image_rect(
@@ -78,7 +26,7 @@ fn compute_image_rect(
     img_w: f32,
     img_h: f32,
     zoom: f32,
-    pan: (f32, f32),
+    pan_px: (f32, f32),
 ) -> Bounds<Pixels> {
     let vw: f32 = viewport.size.width.into();
     let vh: f32 = viewport.size.height.into();
@@ -87,24 +35,12 @@ fn compute_image_rect(
     let (fit_w, fit_h) = fit_image_size(viewport, img_w, img_h);
     let draw_w = fit_w * zoom;
     let draw_h = fit_h * zoom;
-    let cx = vx + vw * 0.5 + pan.0 * draw_w;
-    let cy = vy + vh * 0.5 + pan.1 * draw_h;
+    let cx = vx + vw * 0.5 + pan_px.0;
+    let cy = vy + vh * 0.5 + pan_px.1;
     Bounds::new(
         point(px(cx - draw_w * 0.5), px(cy - draw_h * 0.5)),
         size(px(draw_w), px(draw_h)),
     )
-}
-
-fn actual_100_scale(
-    viewport: Option<Bounds<Pixels>>,
-    img_dims: (f32, f32),
-    full_dims: Option<(u32, u32)>,
-) -> f32 {
-    let (Some(vp), Some((fw, _))) = (viewport, full_dims) else {
-        return 2.5;
-    };
-    let (fit_w, _) = fit_image_size(vp, img_dims.0, img_dims.1);
-    (fw as f32 / fit_w.max(1.0)).clamp(1.25, 8.0)
 }
 
 fn hit_test_crop_handle(
@@ -160,12 +96,37 @@ fn target_crop_aspect(app: &DarkroomApp, img_dims: (f32, f32)) -> Option<f64> {
     }
 }
 
-pub fn render_develop_canvas(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) -> Stateful<Div> {
-    let preview = app.develop.preview_image.clone();
-    let detail_tiles = app.develop.detail_tiles.clone();
-    let zoom = app.develop.zoom;
-    let pan = app.develop.pan;
+pub fn render_develop_canvas(
+    app: &mut DarkroomApp,
+    window: &mut Window,
+    cx: &mut Context<DarkroomApp>,
+) -> Stateful<Div> {
+    app.develop.last_scale_factor = window.scale_factor();
+
+    // Sample smooth 180ms cubic-bezier(0.22, 1, 0.36, 1) zoom animation at VSync
+    let (zoom, pan) = if let Some(anim) = app.develop.zoom_anim {
+        let (s, p, done) = anim.sample();
+        if done {
+            app.develop.zoom_anim = None;
+            (app.develop.zoom, app.develop.pan)
+        } else {
+            window.request_animation_frame();
+            (s, p)
+        }
+    } else {
+        (app.develop.zoom, app.develop.pan)
+    };
+
     let show_before = app.develop.show_before;
+    let display_image = if show_before {
+        app.develop
+            .before_image
+            .clone()
+            .or_else(|| app.develop.preview_image.clone())
+    } else {
+        app.develop.preview_image.clone()
+    };
+    let detail_tiles = app.develop.detail_tiles.clone();
     let panel_mode = app.develop.panel_mode;
     let is_tool_mode = matches!(
         panel_mode,
@@ -176,36 +137,21 @@ pub fn render_develop_canvas(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) -
     let crop = app.develop.doc.geometry.crop.clone();
     let doc_clone = app.develop.doc.clone();
     let mattes_clone = app.develop.mattes.clone();
-    let full_dims = app.develop.full_source.as_ref().map(|s| {
-        let g = CanonicalGeometry::from_doc(
-            s.width,
-            s.height,
-            s.exif_orientation,
-            doc_clone.optics.manual_distortion,
-            &doc_clone.geometry,
-        );
-        cropped_output_dimensions(&g)
-    });
-    let img_dims = preview
-        .as_ref()
-        .map(|ri| {
-            let sz = ri.size(0);
-            (sz.width.0 as f32, sz.height.0 as f32)
-        })
-        .unwrap_or((1600.0, 1067.0));
+    let full_dims = app.develop_full_dims();
+    let img_dims = app.develop_preview_dims();
+    let actual_scale = app.develop_actual_scale();
+    let is_zoomed = zoom > 1.01;
+    let is_panning = app.develop.is_panning;
 
-    let vp_bounds: Arc<Mutex<Option<Bounds<Pixels>>>> = Arc::new(Mutex::new(None));
-    let drag_mode: Arc<Mutex<Option<CanvasDragMode>>> = Arc::new(Mutex::new(None));
-
-    let vp_paint = vp_bounds.clone();
-    let vp_wheel = vp_bounds.clone();
-    let vp_down = vp_bounds.clone();
-    let vp_move = vp_bounds.clone();
-    let vp_100 = vp_bounds.clone();
-    let dm_down = drag_mode.clone();
-    let dm_move = drag_mode.clone();
-    let dm_up = drag_mode.clone();
-    let dm_up_out = drag_mode.clone();
+    let cursor_style = if is_tool_mode || canvas_tool != CanvasTool::None {
+        CursorStyle::Crosshair
+    } else if is_panning {
+        CursorStyle::ClosedHand
+    } else if is_zoomed {
+        CursorStyle::OpenHand
+    } else {
+        CursorStyle::PointingHand
+    };
 
     let perf_label = if app.develop.last_render_ms > 0.0 {
         format!(
@@ -216,6 +162,13 @@ pub fn render_develop_canvas(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) -
     } else {
         String::new()
     };
+    let zoom_pct_label = if is_zoomed {
+        format!("{:.0}%", (zoom / actual_scale.max(0.01) * 100.0).round())
+    } else {
+        String::new()
+    };
+
+    let entity_vp = cx.entity().clone();
 
     div()
         .id("develop-canvas-viewport")
@@ -225,38 +178,55 @@ pub fn render_develop_canvas(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) -
         .bg(Theme::bg())
         .relative()
         .overflow_hidden()
-        // Cursor-anchored smooth wheel zoom
+        .cursor(cursor_style)
+        // Direct cursor-anchored exponential wheel zoom matching Tauri DevelopCanvas.tsx
         .on_scroll_wheel(cx.listener(move |this, ev: &ScrollWheelEvent, _window, cx| {
-            let dy: f32 = match ev.delta {
-                ScrollDelta::Pixels(p) => p.y.into(),
-                ScrollDelta::Lines(l) => l.y * 24.0,
-            };
-            let factor = if dy < 0.0 { 1.12 } else { 1.0 / 1.12 };
-            let old_zoom = this.develop.zoom;
-            let new_zoom = (old_zoom * factor).clamp(1.0, 8.0);
-            if new_zoom <= 1.01 {
+            if this.develop.panel_mode == DevelopPanelMode::Masking
+                && this.develop.canvas_tool == CanvasTool::MaskBrush
+            {
+                return;
+            }
+            if this.develop.is_panning || this.develop.preview_image.is_none() {
+                return;
+            }
+            let dy: f32 = ev.delta.pixel_delta(px(16.0)).y.into();
+            if dy.abs() < 1e-4 {
+                return;
+            }
+            // Take over seamlessly from any in-flight zoom animation
+            let (cur_zoom, cur_pan) = this.develop_current_transform();
+            this.develop.zoom_anim = None;
+
+            let delta = dy.clamp(-100.0, 100.0);
+            // In GPUI pixel_delta.y > 0 is scroll up (zoom in), < 0 is scroll down (zoom out)
+            let factor = (delta * 0.002).exp();
+            let max_s = this.develop_max_scale();
+            let new_zoom = (cur_zoom * factor).clamp(1.0, max_s);
+
+            if new_zoom <= 1.005 {
                 this.develop.zoom = 1.0;
                 this.develop.pan = (0.0, 0.0);
+                this.develop.zoom_gen = this.develop.zoom_gen.wrapping_add(1);
             } else {
-                if let Some(vp) = *vp_wheel.lock().unwrap() {
-                    let old_rect = compute_image_rect(vp, img_dims.0, img_dims.1, old_zoom, this.develop.pan);
-                    let rx: f32 = old_rect.origin.x.into();
-                    let ry: f32 = old_rect.origin.y.into();
-                    let rw: f32 = old_rect.size.width.into();
-                    let rh: f32 = old_rect.size.height.into();
+                let next_pan = if let Some(vp) = this.develop.last_viewport {
+                    let vx: f32 = vp.origin.x.into();
+                    let vy: f32 = vp.origin.y.into();
+                    let vw: f32 = vp.size.width.into();
+                    let vh: f32 = vp.size.height.into();
                     let mx: f32 = ev.position.x.into();
                     let my: f32 = ev.position.y.into();
-                    // Keep cursor-relative offset anchored
-                    let rel_x = ((mx - (rx + rw * 0.5)) / rw.max(1.0)).clamp(-0.5, 0.5);
-                    let rel_y = ((my - (ry + rh * 0.5)) / rh.max(1.0)).clamp(-0.5, 0.5);
-                    let ratio = 1.0 - (old_zoom / new_zoom);
-                    this.develop.pan = (
-                        (this.develop.pan.0 - rel_x * ratio).clamp(-0.48, 0.48),
-                        (this.develop.pan.1 - rel_y * ratio).clamp(-0.48, 0.48),
-                    );
-                }
+                    let px_rel = mx - (vx + vw * 0.5);
+                    let py_rel = my - (vy + vh * 0.5);
+                    let ratio = new_zoom / cur_zoom.max(1e-4);
+                    let ox = px_rel - (px_rel - cur_pan.0) * ratio;
+                    let oy = py_rel - (py_rel - cur_pan.1) * ratio;
+                    this.clamp_develop_pan((ox, oy), new_zoom)
+                } else {
+                    cur_pan
+                };
                 this.develop.zoom = new_zoom;
-                this.schedule_detail_tiles(cx);
+                this.develop.pan = next_pan;
+                this.schedule_detail_tiles_debounced(120, cx);
             }
             cx.notify();
         }))
@@ -264,16 +234,12 @@ pub fn render_develop_canvas(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) -
             MouseButton::Left,
             cx.listener(move |this, ev: &MouseDownEvent, _window, cx| {
                 this.clipboard_popover = None;
-                let Some(vp) = *vp_down.lock().unwrap() else {
+                let Some(vp) = this.develop.last_viewport else {
                     return;
                 };
-                let rect = compute_image_rect(
-                    vp,
-                    img_dims.0,
-                    img_dims.1,
-                    this.develop.zoom,
-                    this.develop.pan,
-                );
+                let (cur_zoom, cur_pan) = this.develop_current_transform();
+                let cur_img_dims = this.develop_preview_dims();
+                let rect = compute_image_rect(vp, cur_img_dims.0, cur_img_dims.1, cur_zoom, cur_pan);
                 let rx: f32 = rect.origin.x.into();
                 let ry: f32 = rect.origin.y.into();
                 let rw: f32 = rect.size.width.into();
@@ -288,7 +254,7 @@ pub fn render_develop_canvas(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) -
                     let c = this.develop.doc.geometry.crop.clone();
                     if let Some(handle) = hit_test_crop_handle(nx, ny, c.x, c.y, c.width, c.height)
                     {
-                        *dm_down.lock().unwrap() = Some(CanvasDragMode::Crop {
+                        this.develop.drag_mode = Some(DevelopDragMode::Crop {
                             handle,
                             start_norm: (nx, ny),
                             orig_crop: (c.x, c.y, c.width, c.height),
@@ -312,18 +278,18 @@ pub fn render_develop_canvas(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) -
                     }
                     CanvasTool::MaskBrush => {
                         let mid = start_brush_stroke(this, nx, 1.0 - ny, cx);
-                        *dm_down.lock().unwrap() = Some(CanvasDragMode::BrushStroke { mask_id: mid });
+                        this.develop.drag_mode = Some(DevelopDragMode::BrushStroke { mask_id: mid });
                         return;
                     }
                     CanvasTool::MaskLinear => {
                         let mid = start_linear_gradient_mask(this, nx, 1.0 - ny, cx);
-                        *dm_down.lock().unwrap() =
-                            Some(CanvasDragMode::LinearGradient { mask_id: mid });
+                        this.develop.drag_mode =
+                            Some(DevelopDragMode::LinearGradient { mask_id: mid });
                         return;
                     }
                     CanvasTool::MaskRadial => {
                         let mid = start_radial_gradient_mask(this, nx, 1.0 - ny, cx);
-                        *dm_down.lock().unwrap() = Some(CanvasDragMode::RadialGradient {
+                        this.develop.drag_mode = Some(DevelopDragMode::RadialGradient {
                             mask_id: mid,
                             center: (nx, 1.0 - ny),
                         });
@@ -332,7 +298,7 @@ pub fn render_develop_canvas(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) -
                     CanvasTool::CleanupTarget | CanvasTool::CleanupSource => {
                         let is_src = this.develop.canvas_tool == CanvasTool::CleanupSource;
                         if let Some(cid) = place_cleanup_point(this, nx, 1.0 - ny, cx) {
-                            *dm_down.lock().unwrap() = Some(CanvasDragMode::CleanupDrag {
+                            this.develop.drag_mode = Some(DevelopDragMode::CleanupDrag {
                                 comp_id: cid,
                                 is_source: is_src,
                                 center: (nx, 1.0 - ny),
@@ -343,43 +309,71 @@ pub fn render_develop_canvas(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) -
                     CanvasTool::None => {}
                 }
 
-                if ev.click_count >= 2 && !is_tool_mode {
-                    if this.develop.zoom <= 1.05 {
-                        this.develop.zoom = actual_100_scale(Some(vp), img_dims, full_dims);
-                        this.develop.pan = ((0.5 - nx as f32) * 0.75, (0.5 - ny as f32) * 0.75);
-                        this.schedule_detail_tiles(cx);
-                    } else {
-                        this.develop.zoom = 1.0;
-                        this.develop.pan = (0.0, 0.0);
-                    }
-                    cx.notify();
+                // Ignore clicks outside the displayed photo bounds (matching DevelopCanvas.tsx)
+                if px_x < rx || px_x > rx + rw || px_y < ry || px_y > ry + rh {
                     return;
                 }
-                *dm_down.lock().unwrap() = Some(CanvasDragMode::Pan {
-                    start: ev.position,
-                    orig_pan: this.develop.pan,
-                });
+                if is_tool_mode || this.develop.preview_image.is_none() {
+                    return;
+                }
+
+                // Tauri single-click zoom behavior:
+                // - From Fit: immediately animate 180ms to 100% centered on the clicked point;
+                //   dragging > 4px seamlessly transitions into live panning.
+                // - While zoomed: dragging > 4px pans live; releasing without drag animates back to Fit.
+                let started_at_fit = cur_zoom <= 1.01;
+                if started_at_fit {
+                    let target_scale = this.develop_actual_scale();
+                    let (fit_w, fit_h) = fit_image_size(vp, cur_img_dims.0, cur_img_dims.1);
+                    let pos_x = ((px_x - rx) / rw.max(1.0)).clamp(0.0, 1.0);
+                    let pos_y = ((px_y - ry) / rh.max(1.0)).clamp(0.0, 1.0);
+                    let raw_pan = (
+                        -(pos_x - 0.5) * fit_w * target_scale,
+                        -(pos_y - 0.5) * fit_h * target_scale,
+                    );
+                    let target_pan = this.clamp_develop_pan(raw_pan, target_scale);
+                    this.start_develop_zoom_anim(target_scale, target_pan, cx);
+                    this.develop.is_panning = false;
+                    this.develop.drag_mode = Some(DevelopDragMode::ZoomOrPan {
+                        start: ev.position,
+                        base_pan: target_pan,
+                        scale: target_scale,
+                        started_at_fit: true,
+                        moved: false,
+                    });
+                } else {
+                    this.develop.zoom = cur_zoom;
+                    this.develop.pan = cur_pan;
+                    this.develop.zoom_anim = None;
+                    this.develop.is_panning = true;
+                    this.develop.drag_mode = Some(DevelopDragMode::ZoomOrPan {
+                        start: ev.position,
+                        base_pan: cur_pan,
+                        scale: cur_zoom,
+                        started_at_fit: false,
+                        moved: false,
+                    });
+                    cx.notify();
+                }
             }),
         )
         .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _window, cx| {
-            let mode = dm_move.lock().unwrap().clone();
-            let Some(mode) = mode else {
+            let Some(mode) = this.develop.drag_mode.clone() else {
                 return;
             };
             if !ev.dragging() {
-                *dm_move.lock().unwrap() = None;
+                if let Some(m) = this.develop.drag_mode.take() {
+                    this.develop.is_panning = false;
+                    finish_canvas_drag(this, m, cx);
+                }
                 return;
             }
-            let Some(vp) = *vp_move.lock().unwrap() else {
+            let Some(vp) = this.develop.last_viewport else {
                 return;
             };
-            let rect = compute_image_rect(
-                vp,
-                img_dims.0,
-                img_dims.1,
-                this.develop.zoom,
-                this.develop.pan,
-            );
+            let cur_img_dims = this.develop_preview_dims();
+            let (cur_zoom, cur_pan) = this.develop_current_transform();
+            let rect = compute_image_rect(vp, cur_img_dims.0, cur_img_dims.1, cur_zoom, cur_pan);
             let rx: f32 = rect.origin.x.into();
             let ry: f32 = rect.origin.y.into();
             let rw: f32 = rect.size.width.into();
@@ -390,20 +384,36 @@ pub fn render_develop_canvas(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) -
             let ny = ((px_y - ry) / rh.max(1.0)).clamp(0.0, 1.0) as f64;
 
             match mode {
-                CanvasDragMode::Pan { start, orig_pan } => {
-                    if this.develop.zoom <= 1.02 {
-                        return;
-                    }
+                DevelopDragMode::ZoomOrPan {
+                    start,
+                    base_pan,
+                    scale,
+                    started_at_fit,
+                    mut moved,
+                } => {
                     let dx: f32 = (ev.position.x - start.x).into();
                     let dy: f32 = (ev.position.y - start.y).into();
-                    this.develop.pan = (
-                        (orig_pan.0 + dx / rw.max(1.0)).clamp(-0.48, 0.48),
-                        (orig_pan.1 + dy / rh.max(1.0)).clamp(-0.48, 0.48),
-                    );
-                    this.schedule_detail_tiles(cx);
+                    if !moved && dx.hypot(dy) > 4.0 {
+                        moved = true;
+                        this.develop.zoom_anim = None;
+                        this.develop.is_panning = true;
+                        this.develop.drag_mode = Some(DevelopDragMode::ZoomOrPan {
+                            start,
+                            base_pan,
+                            scale,
+                            started_at_fit,
+                            moved: true,
+                        });
+                    }
+                    if !moved {
+                        return;
+                    }
+                    this.develop.zoom = scale;
+                    this.develop.pan =
+                        this.clamp_develop_pan((base_pan.0 + dx, base_pan.1 + dy), scale);
                     cx.notify();
                 }
-                CanvasDragMode::Crop {
+                DevelopDragMode::Crop {
                     handle,
                     start_norm,
                     orig_crop: (ox, oy, ow, oh),
@@ -454,9 +464,9 @@ pub fn render_develop_canvas(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) -
                     }
                     // Apply aspect ratio lock when resizing
                     if handle != CropDragHandle::Move
-                        && let Some(target_ar) = target_crop_aspect(this, img_dims)
+                        && let Some(target_ar) = target_crop_aspect(this, cur_img_dims)
                     {
-                        let img_ar = (img_dims.0 / img_dims.1.max(1.0)) as f64;
+                        let img_ar = (cur_img_dims.0 / cur_img_dims.1.max(1.0)) as f64;
                         let norm_ratio = target_ar / img_ar.max(0.05);
                         let desired_h = (w / norm_ratio).clamp(min_sz, 1.0 - y);
                         h = desired_h;
@@ -469,7 +479,7 @@ pub fn render_develop_canvas(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) -
                     this.develop.doc.geometry.crop.height = h;
                     cx.notify();
                 }
-                CanvasDragMode::BrushStroke { mask_id } => {
+                DevelopDragMode::BrushStroke { mask_id } => {
                     let pt = Point2 { x: nx, y: 1.0 - ny };
                     this.update_develop_doc(
                         false,
@@ -493,7 +503,7 @@ pub fn render_develop_canvas(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) -
                         cx,
                     );
                 }
-                CanvasDragMode::LinearGradient { mask_id } => {
+                DevelopDragMode::LinearGradient { mask_id } => {
                     let pt = Point2 { x: nx, y: 1.0 - ny };
                     this.update_develop_doc(
                         false,
@@ -510,7 +520,7 @@ pub fn render_develop_canvas(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) -
                         cx,
                     );
                 }
-                CanvasDragMode::RadialGradient { mask_id, center } => {
+                DevelopDragMode::RadialGradient { mask_id, center } => {
                     let rx_n = (nx - center.0).abs().clamp(0.03, 0.95);
                     let ry_n = ((1.0 - ny) - center.1).abs().clamp(0.03, 0.95);
                     this.update_develop_doc(
@@ -532,7 +542,7 @@ pub fn render_develop_canvas(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) -
                         cx,
                     );
                 }
-                CanvasDragMode::CleanupDrag {
+                DevelopDragMode::CleanupDrag {
                     comp_id,
                     is_source,
                     center,
@@ -556,9 +566,9 @@ pub fn render_develop_canvas(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) -
                                             target.radius_y = ry_n.max(0.02);
                                         }
                                     }
-                                    CleanupComponent::RedEye { bounds, .. } => {
-                                        bounds.radius_x = rx_n.max(0.015);
-                                        bounds.radius_y = ry_n.max(0.015);
+                                    CleanupComponent::RedEye { bounds: eb, .. } => {
+                                        eb.radius_x = rx_n.max(0.015);
+                                        eb.radius_y = ry_n.max(0.015);
                                     }
                                 }
                             }
@@ -571,7 +581,8 @@ pub fn render_develop_canvas(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) -
         .on_mouse_up(
             MouseButton::Left,
             cx.listener(move |this, _, _, cx| {
-                if let Some(mode) = dm_up.lock().unwrap().take() {
+                this.develop.is_panning = false;
+                if let Some(mode) = this.develop.drag_mode.take() {
                     finish_canvas_drag(this, mode, cx);
                 }
             }),
@@ -579,7 +590,8 @@ pub fn render_develop_canvas(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) -
         .on_mouse_up_out(
             MouseButton::Left,
             cx.listener(move |this, _, _, cx| {
-                if let Some(mode) = dm_up_out.lock().unwrap().take() {
+                this.develop.is_panning = false;
+                if let Some(mode) = this.develop.drag_mode.take() {
                     finish_canvas_drag(this, mode, cx);
                 }
             }),
@@ -587,12 +599,14 @@ pub fn render_develop_canvas(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) -
         // GPU Image + 1:1 Detail Tiles + Interactive Overlay Canvas
         .child(
             canvas(
-                move |bounds, _window, _cx| {
-                    *vp_paint.lock().unwrap() = Some(bounds);
+                move |bounds, _window, cx| {
+                    entity_vp.update(cx, |this, _| {
+                        this.develop.last_viewport = Some(bounds);
+                    });
                 },
                 move |bounds, _, window, _cx| {
                     let rect = compute_image_rect(bounds, img_dims.0, img_dims.1, zoom, pan);
-                    if let Some(ri) = &preview {
+                    if let Some(ri) = &display_image {
                         let _ = window.paint_image(
                             bounds,
                             rect,
@@ -603,8 +617,9 @@ pub fn render_develop_canvas(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) -
                             false,
                         );
                     }
-                    // Sharp 1:1 full-resolution detail tiles over preview when zoomed
+                    // Sharp 1:1 full-resolution detail tiles over preview when zoomed (hidden during Before)
                     if zoom > 1.05
+                        && !show_before
                         && panel_mode != DevelopPanelMode::Crop
                         && let Some((fw, fh)) = full_dims
                     {
@@ -868,6 +883,7 @@ pub fn render_develop_canvas(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) -
         })
         // Floating top-right Zoom / Before / Perf pill (hidden in Crop/Masking/Cleanup modes)
         .when(!is_tool_mode, |el| {
+            let at_actual = is_zoomed && (zoom - actual_scale).abs() / actual_scale.max(1.0) < 0.08;
             el.child(
                 div()
                     .absolute()
@@ -882,6 +898,8 @@ pub fn render_develop_canvas(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) -
                     .flex()
                     .items_center()
                     .gap(px(4.0))
+                    .cursor_default()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .when(!perf_label.is_empty(), |el| {
                         el.child(
                             div()
@@ -895,60 +913,72 @@ pub fn render_develop_canvas(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) -
                     .child(
                         ghost_button("zoom-out-btn", "−", false).on_click(cx.listener(
                             |this, _, _, cx| {
-                                this.develop.zoom = (this.develop.zoom / 1.25).max(1.0);
-                                if this.develop.zoom <= 1.01 {
-                                    this.develop.zoom = 1.0;
-                                    this.develop.pan = (0.0, 0.0);
-                                }
-                                cx.notify();
+                                this.step_develop_zoom(-1.0, cx);
                             },
                         )),
                     )
                     .child(
-                        ghost_button("zoom-fit-btn", "Fit", zoom <= 1.02).on_click(cx.listener(
+                        ghost_button("zoom-fit-btn", "Fit", !is_zoomed).on_click(cx.listener(
                             |this, _, _, cx| {
-                                this.develop.zoom = 1.0;
-                                this.develop.pan = (0.0, 0.0);
-                                cx.notify();
+                                this.fit_develop_zoom(cx);
                             },
                         )),
                     )
-                    .child(
-                        div()
-                            .px(px(4.0))
-                            .text_size(px(10.5))
-                            .font_family(Theme::mono_font())
-                            .text_color(Theme::text_muted())
-                            .child(format!("{:.0}%", zoom * 100.0)),
-                    )
+                    .when(!zoom_pct_label.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .px(px(4.0))
+                                .text_size(px(10.5))
+                                .font_family(Theme::mono_font())
+                                .text_color(Theme::text_muted())
+                                .child(zoom_pct_label),
+                        )
+                    })
                     .child(
                         ghost_button("zoom-in-btn", "+", false).on_click(cx.listener(
                             |this, _, _, cx| {
-                                this.develop.zoom = (this.develop.zoom * 1.25).min(8.0);
-                                this.schedule_detail_tiles(cx);
-                                cx.notify();
+                                this.step_develop_zoom(1.0, cx);
                             },
                         )),
                     )
                     .child(
-                        ghost_button("zoom-100-btn", "100%", zoom > 1.2).on_click(cx.listener(
-                            move |this, _, _, cx| {
-                                let vp = *vp_100.lock().unwrap();
-                                this.develop.zoom = actual_100_scale(vp, img_dims, full_dims);
-                                this.schedule_detail_tiles(cx);
-                                cx.notify();
+                        ghost_button("zoom-100-btn", "100%", at_actual).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.actual_develop_zoom(cx);
                             },
                         )),
                     )
                     .child(
-                        ghost_button("before-btn", "Before · \\", show_before).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.develop.show_before = !this.develop.show_before;
-                                this.develop.detail_tiles.clear();
-                                this.schedule_develop_render(false, cx);
-                                cx.notify();
-                            }),
-                        ),
+                        ghost_button("before-btn", "Before · \\", show_before)
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.develop.show_before = true;
+                                    if this.develop.before_image.is_none() {
+                                        this.schedule_before_preview_render(cx);
+                                    }
+                                    cx.notify();
+                                }),
+                            )
+                            .on_mouse_up(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    if this.develop.show_before {
+                                        this.develop.show_before = false;
+                                        cx.notify();
+                                    }
+                                }),
+                            )
+                            .on_mouse_up_out(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    if this.develop.show_before {
+                                        this.develop.show_before = false;
+                                        cx.notify();
+                                    }
+                                }),
+                            ),
                     ),
             )
         })
@@ -983,6 +1013,8 @@ pub fn render_develop_canvas(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) -
                             .flex()
                             .items_center()
                             .gap(px(10.0))
+                            .cursor_default()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .child(
                                 div()
                                     .text_size(px(11.5))
@@ -1004,22 +1036,36 @@ pub fn render_develop_canvas(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) -
 
 fn finish_canvas_drag(
     app: &mut DarkroomApp,
-    mode: CanvasDragMode,
+    mode: DevelopDragMode,
     cx: &mut Context<DarkroomApp>,
 ) {
     match mode {
-        CanvasDragMode::Pan { .. } => {}
-        CanvasDragMode::Crop { .. } => {
+        DevelopDragMode::ZoomOrPan {
+            started_at_fit,
+            moved,
+            ..
+        } => {
+            if !started_at_fit && !moved {
+                // Single-click while zoomed: animate smoothly back to Fit
+                app.fit_develop_zoom(cx);
+            } else if moved {
+                app.schedule_detail_tiles_debounced(80, cx);
+                cx.notify();
+            } else {
+                cx.notify();
+            }
+        }
+        DevelopDragMode::Crop { .. } => {
             app.update_develop_doc(true, |_| {}, cx);
         }
-        CanvasDragMode::BrushStroke { .. } => {
+        DevelopDragMode::BrushStroke { .. } => {
             app.update_develop_doc(true, |_| {}, cx);
         }
-        CanvasDragMode::LinearGradient { .. } | CanvasDragMode::RadialGradient { .. } => {
+        DevelopDragMode::LinearGradient { .. } | DevelopDragMode::RadialGradient { .. } => {
             app.develop.canvas_tool = CanvasTool::None;
             app.update_develop_doc(true, |_| {}, cx);
         }
-        CanvasDragMode::CleanupDrag { .. } => {
+        DevelopDragMode::CleanupDrag { .. } => {
             app.develop.canvas_tool = CanvasTool::None;
             app.update_develop_doc(true, |_| {}, cx);
         }

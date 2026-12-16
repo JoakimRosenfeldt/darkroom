@@ -1,16 +1,17 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
 
+use chrono::{TimeZone, Utc};
 use darkroom_engine::export_runner::{ExportBatchSummary, ExportOptions, ExportProgress};
 use darkroom_engine::image_pipeline::{DETAIL_TILE_EDGE, ImagePipeline, fit_dimensions};
 use darkroom_engine::library_query::{
     CatalogEntry, CatalogView, CollectionNode, DuplicateGroup, EntryMetadata, FolderNode,
     KeywordNode, LibraryQueryResult, LibraryViewSettings, LibraryWorkspaceState, PhotoStack,
-    build_exact_duplicate_groups, build_folder_tree, parse_catalog_query_snapshot,
-    resolve_library_result,
+    build_exact_duplicate_groups, build_folder_tree, count_smart_rule_matches, entry_capture_time,
+    parse_catalog_query_snapshot, resolve_library_result,
 };
 use darkroom_engine::v3::{
     AutoToneProposal, CanonicalGeometry, DevelopDocumentV3, DisplayAnalysis, HdrHeadroomResult,
@@ -20,8 +21,193 @@ use darkroom_engine::v3::{
 };
 use darkroom_engine::{Backend, user_data_path};
 use gpui::{
-    AppContext, Context, Entity, FocusHandle, Focusable, Pixels, Point, RenderImage, Window,
+    AppContext, Bounds, Context, Entity, FocusHandle, Focusable, ListAlignment, ListOffset,
+    ListState, Pixels, Point, RenderImage, Window, px,
 };
+
+pub const ZOOM_ANIMATION_MS: f32 = 180.0;
+
+#[derive(Clone, Copy, Debug)]
+pub struct ZoomAnimation {
+    pub start: std::time::Instant,
+    pub duration_ms: f32,
+    pub from_scale: f32,
+    pub from_pan: (f32, f32),
+    pub to_scale: f32,
+    pub to_pan: (f32, f32),
+}
+
+/// Exact CSS `cubic-bezier(0.22, 1, 0.36, 1)` ease-out curve matching Tauri `DevelopCanvas.tsx`.
+pub fn cubic_bezier_ease_out(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    if t <= 0.0 {
+        return 0.0;
+    }
+    if t >= 1.0 {
+        return 1.0;
+    }
+    let x1 = 0.22f32;
+    let x2 = 0.36f32;
+    let mut u = t;
+    for _ in 0..6 {
+        let inv = 1.0 - u;
+        let x = 3.0 * inv * inv * u * x1 + 3.0 * inv * u * u * x2 + u * u * u;
+        let dx = 3.0 * inv * inv * x1 + 6.0 * inv * u * (x2 - x1) + 3.0 * u * u * (1.0 - x2);
+        if dx.abs() < 1e-6 {
+            break;
+        }
+        u = (u - (x - t) / dx).clamp(0.0, 1.0);
+    }
+    let inv = 1.0 - u;
+    (3.0 * inv * inv * u + 3.0 * inv * u * u + u * u * u).clamp(0.0, 1.0)
+}
+
+impl ZoomAnimation {
+    pub fn new(
+        from_scale: f32,
+        from_pan: (f32, f32),
+        to_scale: f32,
+        to_pan: (f32, f32),
+    ) -> Self {
+        Self {
+            start: std::time::Instant::now(),
+            duration_ms: ZOOM_ANIMATION_MS,
+            from_scale,
+            from_pan,
+            to_scale,
+            to_pan,
+        }
+    }
+
+    pub fn sample(&self) -> (f32, (f32, f32), bool) {
+        let elapsed = self.start.elapsed().as_secs_f32() * 1000.0;
+        let raw = (elapsed / self.duration_ms.max(1.0)).clamp(0.0, 1.0);
+        let e = cubic_bezier_ease_out(raw);
+        let scale = self.from_scale + (self.to_scale - self.from_scale) * e;
+        let pan = (
+            self.from_pan.0 + (self.to_pan.0 - self.from_pan.0) * e,
+            self.from_pan.1 + (self.to_pan.1 - self.from_pan.1) * e,
+        );
+        (scale, pan, raw >= 1.0)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CropDragHandle {
+    Move,
+    NW,
+    N,
+    NE,
+    E,
+    SE,
+    S,
+    SW,
+    W,
+}
+
+#[derive(Clone, Debug)]
+pub enum DevelopDragMode {
+    ZoomOrPan {
+        start: Point<Pixels>,
+        base_pan: (f32, f32),
+        scale: f32,
+        started_at_fit: bool,
+        moved: bool,
+    },
+    Crop {
+        handle: CropDragHandle,
+        start_norm: (f64, f64),
+        orig_crop: (f64, f64, f64, f64),
+    },
+    BrushStroke {
+        mask_id: String,
+    },
+    LinearGradient {
+        mask_id: String,
+    },
+    RadialGradient {
+        mask_id: String,
+        center: (f64, f64),
+    },
+    CleanupDrag {
+        comp_id: String,
+        is_source: bool,
+        center: (f64, f64),
+    },
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct CompareDragState {
+    pub pane: ComparePane,
+    pub start: Point<Pixels>,
+    pub base_pan: (f32, f32),
+    pub scale: f32,
+    pub started_at_fit: bool,
+    pub moved: bool,
+}
+
+pub fn fit_image_in_viewport(
+    viewport: Bounds<Pixels>,
+    img_w: f32,
+    img_h: f32,
+    pad: f32,
+) -> (f32, f32) {
+    let vw: f32 = viewport.size.width.into();
+    let vh: f32 = viewport.size.height.into();
+    let aspect = (img_w / img_h.max(1.0)).max(0.05);
+    let avail_w = (vw - pad * 2.0).max(32.0);
+    let avail_h = (vh - pad * 2.0).max(32.0);
+    if avail_w / avail_h > aspect {
+        (avail_h * aspect, avail_h)
+    } else {
+        (avail_w, avail_w / aspect)
+    }
+}
+
+pub fn clamp_pan_px(
+    pan: (f32, f32),
+    scale: f32,
+    fit_w: f32,
+    fit_h: f32,
+    vw: f32,
+    vh: f32,
+) -> (f32, f32) {
+    if scale <= 1.001 {
+        return (0.0, 0.0);
+    }
+    let max_x = ((fit_w * scale - vw) * 0.5).max(0.0);
+    let max_y = ((fit_h * scale - vh) * 0.5).max(0.0);
+    (pan.0.clamp(-max_x, max_x), pan.1.clamp(-max_y, max_y))
+}
+
+#[derive(Clone, Debug)]
+pub struct GridLayoutRow {
+    pub section_header: Option<(String, usize)>,
+    pub is_section_gap: bool,
+    pub row_height: f32,
+    pub gap: f32,
+    pub is_square_sheet: bool,
+    pub items: Vec<(String, f32)>,
+}
+
+pub fn quantized_thumb_edge(thumb_size: f32) -> u32 {
+    if thumb_size <= 192.0 { 384 } else { 640 }
+}
+
+fn format_grid_date_header(ts_ms: Option<u64>) -> String {
+    let Some(ms) = ts_ms else {
+        return "UNDATED".into();
+    };
+    let secs = if ms > 10_000_000_000 {
+        (ms / 1000) as i64
+    } else {
+        ms as i64
+    };
+    Utc.timestamp_opt(secs, 0)
+        .single()
+        .map(|dt| dt.format("%d %b %Y").to_string().to_uppercase())
+        .unwrap_or_else(|| "UNDATED".into())
+}
 use serde_json::{Value, json};
 
 use crate::ui::text_input::{TextInput, TextInputEvent};
@@ -167,6 +353,12 @@ pub struct DevelopState {
     pub show_before: bool,
     pub zoom: f32,
     pub pan: (f32, f32),
+    pub zoom_anim: Option<ZoomAnimation>,
+    pub zoom_gen: u64,
+    pub is_panning: bool,
+    pub drag_mode: Option<DevelopDragMode>,
+    pub last_viewport: Option<Bounds<Pixels>>,
+    pub last_scale_factor: f32,
     pub canvas_tool: CanvasTool,
     pub mask_overlay_visible: bool,
     pub selected_mask_id: Option<String>,
@@ -174,6 +366,8 @@ pub struct DevelopState {
     pub source: Option<RenderSource>,
     pub full_source: Option<RenderSource>,
     pub preview_image: Option<Arc<RenderImage>>,
+    pub before_image: Option<Arc<RenderImage>>,
+    pub before_geom_key: String,
     pub detail_tiles: HashMap<(u32, u32), Arc<RenderImage>>,
     pub histogram: Option<DisplayAnalysis>,
     pub headroom: Option<HdrHeadroomResult>,
@@ -243,6 +437,12 @@ impl Default for DevelopState {
             show_before: false,
             zoom: 1.0,
             pan: (0.0, 0.0),
+            zoom_anim: None,
+            zoom_gen: 0,
+            is_panning: false,
+            drag_mode: None,
+            last_viewport: None,
+            last_scale_factor: 1.0,
             canvas_tool: CanvasTool::None,
             mask_overlay_visible: true,
             selected_mask_id: None,
@@ -250,6 +450,8 @@ impl Default for DevelopState {
             source: None,
             full_source: None,
             preview_image: None,
+            before_image: None,
+            before_geom_key: String::new(),
             detail_tiles: HashMap::new(),
             histogram: None,
             headroom: None,
@@ -312,6 +514,12 @@ pub struct CompareState {
     pub candidate_zoom: f32,
     pub pan_select: (f32, f32),
     pub pan_candidate: (f32, f32),
+    pub select_zoom_anim: Option<ZoomAnimation>,
+    pub candidate_zoom_anim: Option<ZoomAnimation>,
+    pub select_viewport: Option<Bounds<Pixels>>,
+    pub candidate_viewport: Option<Bounds<Pixels>>,
+    pub drag_state: Option<CompareDragState>,
+    pub is_panning: bool,
     pub return_to_develop_id: Option<String>,
 }
 
@@ -408,9 +616,22 @@ pub struct DarkroomApp {
     pub duplicate_groups: Vec<DuplicateGroup>,
     pub duplicate_keepers: HashMap<String, String>,
     pub expanded_folders: HashSet<String>,
+    pub active_entry_count: usize,
+    pub smart_album_counts: HashMap<String, usize>,
+    pub keyword_counts: HashMap<String, usize>,
 
-    // Thumbnail RenderImages (in GPUI GPU atlas)
+    // Virtualized Library Grid Layout Cache
+    pub grid_query_gen: u64,
+    pub grid_aspect_gen: u64,
+    pub grid_layout_key: (u64, u32, u32, bool, u64),
+    pub grid_rows: Vec<GridLayoutRow>,
+    pub grid_entry_row: HashMap<String, usize>,
+    pub grid_list_state: ListState,
+    pub entry_aspect_ratios: HashMap<String, f32>,
+
+    // Thumbnail RenderImages (in GPUI GPU atlas, true LRU bounded)
     pub thumb_images: HashMap<String, Arc<RenderImage>>,
+    pub thumb_lru: VecDeque<String>,
     pub thumb_in_flight: HashSet<String>,
     pub thumb_errors: HashMap<String, String>,
     pub pending_drop_images: Vec<Arc<RenderImage>>,
@@ -637,7 +858,18 @@ impl DarkroomApp {
             duplicate_groups: Vec::new(),
             duplicate_keepers: HashMap::new(),
             expanded_folders: HashSet::new(),
+            active_entry_count: 0,
+            smart_album_counts: HashMap::new(),
+            keyword_counts: HashMap::new(),
+            grid_query_gen: 0,
+            grid_aspect_gen: 0,
+            grid_layout_key: (u64::MAX, 0, 0, true, 0),
+            grid_rows: Vec::new(),
+            grid_entry_row: HashMap::new(),
+            grid_list_state: ListState::new(0, ListAlignment::Top, px(640.0)),
+            entry_aspect_ratios: HashMap::new(),
             thumb_images: HashMap::new(),
+            thumb_lru: VecDeque::new(),
             thumb_in_flight: HashSet::new(),
             thumb_errors: HashMap::new(),
             pending_drop_images: Vec::new(),
@@ -945,11 +1177,232 @@ impl DarkroomApp {
             })
             .cloned()
             .collect();
+        self.active_entry_count = active_entries.len();
         self.folder_tree = build_folder_tree(&active_entries);
         self.duplicate_groups = build_exact_duplicate_groups(&self.entries, &self.archived_ids);
+        self.smart_album_counts.clear();
+        for col in &self.workspace.collections {
+            if col.kind == "smart"
+                && let Some(rule) = &col.rule
+            {
+                let count = count_smart_rule_matches(
+                    rule,
+                    &self.entries,
+                    &self.entry_metadata,
+                    &self.archived_ids,
+                    &self.workspace,
+                );
+                self.smart_album_counts.insert(col.id.clone(), count);
+            }
+        }
+        self.keyword_counts.clear();
+        for kids in self.workspace.entry_keyword_ids.values() {
+            for kid in kids {
+                *self.keyword_counts.entry(kid.clone()).or_insert(0) += 1;
+            }
+        }
         if self.catalog_view == CatalogView::Archive && self.archived_ids.is_empty() {
             self.catalog_view = CatalogView::All;
         }
+        self.grid_query_gen = self.grid_query_gen.wrapping_add(1);
+    }
+
+    pub fn ensure_grid_layout(&mut self, avail_w: f32) {
+        let avail_w = avail_w.max(320.0);
+        let avail_w_q = avail_w.round() as u32;
+        let thumb_size_u = self.view_settings.thumb_size.clamp(120, 320);
+        let thumb_size = thumb_size_u as f32;
+        let is_dynamic = self.view_settings.view_mode == "dynamic";
+        let key = (
+            self.grid_query_gen,
+            avail_w_q,
+            thumb_size_u,
+            is_dynamic,
+            self.grid_aspect_gen,
+        );
+        if self.grid_layout_key == key {
+            return;
+        }
+        let reset_scroll = self.grid_layout_key.0 != key.0 || self.grid_layout_key.3 != key.3;
+        self.grid_layout_key = key;
+
+        let gap = if is_dynamic { 8.0 } else { 12.0 };
+        let cols = ((avail_w + gap) / (thumb_size + gap)).floor().max(1.0) as usize;
+        self.last_grid_columns = cols;
+
+        let mut rows: Vec<GridLayoutRow> = Vec::new();
+        let mut entry_row: HashMap<String, usize> =
+            HashMap::with_capacity(self.query_result.visible_entry_ids.len());
+
+        if is_dynamic {
+            let mut section_idx = 0usize;
+            let mut current_key = String::new();
+            let mut current_header = String::new();
+            let mut current_ids: Vec<String> = Vec::new();
+
+            let flush_section = |ids: &[String],
+                                 header: String,
+                                 is_first_section: bool,
+                                 app: &DarkroomApp,
+                                 rows: &mut Vec<GridLayoutRow>,
+                                 entry_row: &mut HashMap<String, usize>| {
+                let frame_count = ids.len();
+                let mut packed: Vec<Vec<(String, f32)>> = Vec::new();
+                let mut cur: Vec<(String, f32)> = Vec::new();
+                let mut sum_aspect = 0.0f32;
+                for id in ids {
+                    let aspect = app.entry_aspect_ratio(id);
+                    let next_sum = sum_aspect + aspect;
+                    let gaps_w = (cur.len() as f32) * gap;
+                    if !cur.is_empty() && next_sum * thumb_size + gaps_w > avail_w * 1.08 {
+                        packed.push(std::mem::take(&mut cur));
+                        sum_aspect = aspect;
+                        cur.push((id.clone(), aspect));
+                    } else {
+                        sum_aspect = next_sum;
+                        cur.push((id.clone(), aspect));
+                    }
+                }
+                if !cur.is_empty() {
+                    packed.push(cur);
+                }
+
+                let packed_len = packed.len();
+                for (ri, row_items) in packed.into_iter().enumerate() {
+                    let is_last = ri + 1 == packed_len;
+                    let aspect_sum: f32 = row_items.iter().map(|(_, a)| *a).sum();
+                    let gaps_w = (row_items.len().saturating_sub(1) as f32) * gap;
+                    let row_h = if is_last && aspect_sum * thumb_size + gaps_w < avail_w * 0.72 {
+                        thumb_size
+                    } else {
+                        ((avail_w - gaps_w) / aspect_sum.max(0.5))
+                            .clamp(thumb_size * 0.72, thumb_size * 1.18)
+                    };
+                    let row_ix = rows.len();
+                    let items: Vec<(String, f32)> = row_items
+                        .into_iter()
+                        .map(|(eid, aspect)| {
+                            entry_row.insert(eid.clone(), row_ix);
+                            (eid, (row_h * aspect).max(72.0))
+                        })
+                        .collect();
+                    rows.push(GridLayoutRow {
+                        section_header: if ri == 0 {
+                            Some((header.clone(), frame_count))
+                        } else {
+                            None
+                        },
+                        is_section_gap: ri == 0 && !is_first_section,
+                        row_height: row_h,
+                        gap,
+                        is_square_sheet: false,
+                        items,
+                    });
+                }
+            };
+
+            for id in &self.query_result.visible_entry_ids {
+                let entry = self.entry_by_id(id);
+                let date_str = entry
+                    .map(|e| format_grid_date_header(entry_capture_time(e, &self.workspace)))
+                    .unwrap_or_else(|| "UNDATED".into());
+                let folder_str = entry
+                    .map(|e| {
+                        let f = e.parent_folder();
+                        if f.is_empty() {
+                            self.folder_name.as_deref().unwrap_or("Root")
+                        } else {
+                            f.rsplit('/').next().unwrap_or(f)
+                        }
+                    })
+                    .unwrap_or("Root");
+                let sec_key = format!("{date_str}|{folder_str}");
+                if sec_key != current_key && !current_ids.is_empty() {
+                    flush_section(
+                        &current_ids,
+                        current_header.clone(),
+                        section_idx == 0,
+                        self,
+                        &mut rows,
+                        &mut entry_row,
+                    );
+                    section_idx += 1;
+                    current_ids.clear();
+                }
+                if current_ids.is_empty() {
+                    current_key = sec_key;
+                    current_header = format!("{date_str} · {folder_str}");
+                }
+                current_ids.push(id.clone());
+            }
+            if !current_ids.is_empty() {
+                flush_section(
+                    &current_ids,
+                    current_header,
+                    section_idx == 0,
+                    self,
+                    &mut rows,
+                    &mut entry_row,
+                );
+            }
+        } else {
+            let cell_size =
+                ((avail_w - (cols.saturating_sub(1) as f32) * gap) / cols as f32).max(100.0);
+            for chunk in self.query_result.visible_entry_ids.chunks(cols) {
+                let row_ix = rows.len();
+                let items: Vec<(String, f32)> = chunk
+                    .iter()
+                    .map(|eid| {
+                        entry_row.insert(eid.clone(), row_ix);
+                        (eid.clone(), cell_size)
+                    })
+                    .collect();
+                rows.push(GridLayoutRow {
+                    section_header: None,
+                    is_section_gap: false,
+                    row_height: cell_size,
+                    gap,
+                    is_square_sheet: true,
+                    items,
+                });
+            }
+        }
+
+        let prev_count = self.grid_list_state.item_count();
+        let new_count = rows.len();
+        self.grid_rows = rows;
+        self.grid_entry_row = entry_row;
+
+        if reset_scroll {
+            self.grid_list_state.reset(new_count);
+        } else if prev_count == new_count {
+            self.grid_list_state.remeasure();
+        } else {
+            let prev_top = self.grid_list_state.logical_scroll_top();
+            self.grid_list_state.reset(new_count);
+            if new_count > 0 {
+                self.grid_list_state.scroll_to(ListOffset {
+                    item_ix: prev_top.item_ix.min(new_count - 1),
+                    offset_in_item: prev_top.offset_in_item,
+                });
+            }
+        }
+    }
+
+    pub fn entry_aspect_ratio(&self, entry_id: &str) -> f32 {
+        self.entry_aspect_ratios
+            .get(entry_id)
+            .copied()
+            .or_else(|| self.pipeline.cached_aspect_ratio(entry_id))
+            .or_else(|| {
+                self.entry_by_id(entry_id)
+                    .and_then(|e| match (e.width, e.height) {
+                        (Some(w), Some(h)) if w > 0 && h > 0 => Some(w as f32 / h as f32),
+                        _ => None,
+                    })
+            })
+            .unwrap_or(1.5)
+            .clamp(0.55, 2.5)
     }
 
     pub fn entry_by_id(&self, id: &str) -> Option<&CatalogEntry> {
@@ -1356,7 +1809,9 @@ impl DarkroomApp {
         self.pipeline.clear_all();
         self.pending_drop_images
             .extend(self.thumb_images.drain().map(|(_, v)| v));
+        self.thumb_lru.clear();
         self.thumb_in_flight.clear();
+        self.entry_aspect_ratios.clear();
         cx.spawn(async move |this, cx| {
             let res = rt
                 .spawn(async move {
@@ -1389,6 +1844,9 @@ impl DarkroomApp {
         self.pipeline.clear_all();
         self.pending_drop_images
             .extend(self.thumb_images.drain().map(|(_, v)| v));
+        self.thumb_lru.clear();
+        self.thumb_in_flight.clear();
+        self.entry_aspect_ratios.clear();
         cx.spawn(async move |this, cx| {
             let _ = rt
                 .spawn(async move {
@@ -1556,6 +2014,9 @@ impl DarkroomApp {
                 let next_idx = (cur + delta).clamp(0, order.len() as isize - 1) as usize;
                 let target = order[next_idx].clone();
                 self.select_entry(&target, false, extend, cx);
+                if let Some(&row_ix) = self.grid_entry_row.get(&target) {
+                    self.grid_list_state.scroll_to_reveal_item(row_ix);
+                }
             }
             AppRoute::Develop {
                 entry_id,
@@ -2304,7 +2765,14 @@ impl DarkroomApp {
             .cloned()
             .unwrap_or_else(|| "unedited".into());
         let key = format!("{entry_id}:{max_edge}:{doc_tag}");
-        if self.thumb_images.contains_key(&key) || self.thumb_in_flight.contains(&key) {
+        if self.thumb_images.contains_key(&key) {
+            if let Some(pos) = self.thumb_lru.iter().position(|k| k == &key) {
+                self.thumb_lru.remove(pos);
+            }
+            self.thumb_lru.push_back(key);
+            return;
+        }
+        if self.thumb_in_flight.contains(&key) {
             return;
         }
         let doc = if doc_tag == "unedited" {
@@ -2358,14 +2826,28 @@ impl DarkroomApp {
                 app.thumb_in_flight.remove(&key);
                 match res {
                     Ok(frame) => {
-                        if let Some(ri) = bgra_frame_to_render_image(&frame) {
-                            // Bound GPUI atlas cache to 400 thumbnails to keep VRAM lean
-                            if app.thumb_images.len() > 400
-                                && let Some(evict_key) = app.thumb_images.keys().next().cloned()
-                                && let Some(old) = app.thumb_images.remove(&evict_key)
-                            {
-                                app.pending_drop_images.push(old);
+                        if frame.width > 0 && frame.height > 0 {
+                            let new_ar = (frame.width as f32 / frame.height as f32).clamp(0.55, 2.5);
+                            let prev_ar = app.entry_aspect_ratio(&entry.id);
+                            app.entry_aspect_ratios.insert(entry.id.clone(), new_ar);
+                            if (new_ar - prev_ar).abs() > 0.02 {
+                                app.grid_aspect_gen = app.grid_aspect_gen.wrapping_add(1);
                             }
+                        }
+                        if let Some(ri) = bgra_frame_to_render_image(&frame) {
+                            // Bound GPUI atlas cache via true LRU (evicts oldest off-screen thumb, never visible ones)
+                            while app.thumb_images.len() >= 600 {
+                                let Some(evict_key) = app.thumb_lru.pop_front() else {
+                                    break;
+                                };
+                                if let Some(old) = app.thumb_images.remove(&evict_key) {
+                                    app.pending_drop_images.push(old);
+                                }
+                            }
+                            if let Some(pos) = app.thumb_lru.iter().position(|k| k == &key) {
+                                app.thumb_lru.remove(pos);
+                            }
+                            app.thumb_lru.push_back(key.clone());
                             if let Some(old) = app.thumb_images.insert(key, ri) {
                                 app.pending_drop_images.push(old);
                             }
@@ -2389,7 +2871,13 @@ impl DarkroomApp {
             .map(String::as_str)
             .unwrap_or("unedited");
         let key = format!("{entry_id}:{max_edge}:{doc_tag}");
-        self.thumb_images.get(&key).cloned()
+        if let Some(hit) = self.thumb_images.get(&key) {
+            return Some(hit.clone());
+        }
+        // Fallback to alternate quantized bucket while target bucket decodes (zero flicker on resize)
+        let alt_edge = if max_edge <= 384 { 640 } else { 384 };
+        let alt_key = format!("{entry_id}:{alt_edge}:{doc_tag}");
+        self.thumb_images.get(&alt_key).cloned()
     }
 
     // -----------------------------------------------------------------------
@@ -2444,12 +2932,20 @@ impl DarkroomApp {
         self.develop.show_before = false;
         self.develop.zoom = 1.0;
         self.develop.pan = (0.0, 0.0);
+        self.develop.zoom_anim = None;
+        self.develop.zoom_gen = self.develop.zoom_gen.wrapping_add(1);
+        self.develop.is_panning = false;
+        self.develop.drag_mode = None;
         self.develop.canvas_tool = CanvasTool::None;
         self.develop.source = None;
         self.develop.full_source = None;
         if let Some(old) = self.develop.preview_image.take() {
             self.pending_drop_images.push(old);
         }
+        if let Some(old) = self.develop.before_image.take() {
+            self.pending_drop_images.push(old);
+        }
+        self.develop.before_geom_key.clear();
         self.pending_drop_images
             .extend(self.develop.detail_tiles.drain().map(|(_, v)| v));
         self.develop.histogram = None;
@@ -2736,8 +3232,11 @@ impl DarkroomApp {
                                 app.pending_drop_images.push(old);
                             }
                         }
-                        if !interactive && app.develop.zoom > 1.05 {
-                            app.schedule_detail_tiles(cx);
+                        if !interactive {
+                            if app.develop.zoom > 1.05 && !app.develop.show_before {
+                                app.schedule_detail_tiles(cx);
+                            }
+                            app.schedule_before_preview_render(cx);
                         }
                     }
                     Err(err) => {
@@ -2750,15 +3249,248 @@ impl DarkroomApp {
         .detach();
     }
 
+    pub fn develop_preview_dims(&self) -> (f32, f32) {
+        self.develop
+            .preview_image
+            .as_ref()
+            .map(|ri| {
+                let sz = ri.size(0);
+                (sz.width.0 as f32, sz.height.0 as f32)
+            })
+            .unwrap_or((1600.0, 1067.0))
+    }
+
+    pub fn develop_full_dims(&self) -> Option<(u32, u32)> {
+        self.develop.full_source.as_ref().map(|s| {
+            let g = CanonicalGeometry::from_doc(
+                s.width,
+                s.height,
+                s.exif_orientation,
+                self.develop.doc.optics.manual_distortion,
+                &self.develop.doc.geometry,
+            );
+            cropped_output_dimensions(&g)
+        })
+    }
+
+    pub fn develop_fit_size(&self) -> (f32, f32) {
+        let img_dims = self.develop_preview_dims();
+        if let Some(vp) = self.develop.last_viewport {
+            fit_image_in_viewport(vp, img_dims.0, img_dims.1, 24.0)
+        } else {
+            (img_dims.0.min(960.0), img_dims.1.min(640.0))
+        }
+    }
+
+    /// True 1:1 display scale (`1 source pixel = 1 physical display pixel`), matching Tauri `DevelopCanvas.tsx`.
+    pub fn develop_actual_scale(&self) -> f32 {
+        let (Some(vp), Some((fw, _))) = (self.develop.last_viewport, self.develop_full_dims())
+        else {
+            return 2.5;
+        };
+        let img_dims = self.develop_preview_dims();
+        let (fit_w, _) = fit_image_in_viewport(vp, img_dims.0, img_dims.1, 24.0);
+        let dpr = self.develop.last_scale_factor.max(1.0);
+        let css_full_w = fw as f32 / dpr;
+        (css_full_w / fit_w.max(1.0)).clamp(1.0, 12.0)
+    }
+
+    pub fn develop_max_scale(&self) -> f32 {
+        4.0f32.max(self.develop_actual_scale() * 4.0)
+    }
+
+    pub fn develop_current_transform(&self) -> (f32, (f32, f32)) {
+        if let Some(anim) = self.develop.zoom_anim {
+            let (s, p, _) = anim.sample();
+            (s, p)
+        } else {
+            (self.develop.zoom, self.develop.pan)
+        }
+    }
+
+    pub fn clamp_develop_pan(&self, pan: (f32, f32), scale: f32) -> (f32, f32) {
+        let Some(vp) = self.develop.last_viewport else {
+            return if scale <= 1.001 { (0.0, 0.0) } else { pan };
+        };
+        let img_dims = self.develop_preview_dims();
+        let (fit_w, fit_h) = fit_image_in_viewport(vp, img_dims.0, img_dims.1, 24.0);
+        let vw: f32 = vp.size.width.into();
+        let vh: f32 = vp.size.height.into();
+        clamp_pan_px(pan, scale, fit_w, fit_h, vw, vh)
+    }
+
+    pub fn start_develop_zoom_anim(
+        &mut self,
+        to_scale: f32,
+        to_pan: (f32, f32),
+        cx: &mut Context<Self>,
+    ) {
+        let max_s = self.develop_max_scale();
+        let to_scale = to_scale.clamp(1.0, max_s);
+        let to_pan = if to_scale <= 1.005 {
+            (0.0, 0.0)
+        } else {
+            self.clamp_develop_pan(to_pan, to_scale)
+        };
+        let to_scale = if to_scale <= 1.005 { 1.0 } else { to_scale };
+        let (from_scale, from_pan) = self.develop_current_transform();
+        self.develop.zoom = to_scale;
+        self.develop.pan = to_pan;
+        self.develop.zoom_anim = Some(ZoomAnimation::new(from_scale, from_pan, to_scale, to_pan));
+        if to_scale > 1.05 {
+            self.schedule_detail_tiles_debounced(195, cx);
+        } else {
+            self.develop.zoom_gen = self.develop.zoom_gen.wrapping_add(1);
+        }
+        cx.notify();
+    }
+
+    pub fn fit_develop_zoom(&mut self, cx: &mut Context<Self>) {
+        self.start_develop_zoom_anim(1.0, (0.0, 0.0), cx);
+    }
+
+    pub fn actual_develop_zoom(&mut self, cx: &mut Context<Self>) {
+        let target = self.develop_actual_scale();
+        let (cur_scale, cur_pan) = self.develop_current_transform();
+        let ratio = target / cur_scale.max(1.0);
+        let next_pan = (cur_pan.0 * ratio, cur_pan.1 * ratio);
+        self.start_develop_zoom_anim(target, next_pan, cx);
+    }
+
+    pub fn step_develop_zoom(&mut self, direction: f32, cx: &mut Context<Self>) {
+        let (cur_scale, cur_pan) = self.develop_current_transform();
+        let max_s = self.develop_max_scale();
+        let next_scale = (cur_scale * 1.25f32.powf(direction)).clamp(1.0, max_s);
+        let ratio = next_scale / cur_scale.max(1.0);
+        let next_pan = if next_scale <= 1.01 {
+            (0.0, 0.0)
+        } else {
+            (cur_pan.0 * ratio, cur_pan.1 * ratio)
+        };
+        self.start_develop_zoom_anim(next_scale, next_pan, cx);
+    }
+
+    pub fn schedule_detail_tiles_debounced(&mut self, delay_ms: u64, cx: &mut Context<Self>) {
+        self.develop.zoom_gen = self.develop.zoom_gen.wrapping_add(1);
+        let zoom_gen = self.develop.zoom_gen;
+        let eid = self.develop.entry_id.clone();
+        let rt = self.tokio_rt.clone();
+        cx.spawn(async move |this, cx| {
+            rt.spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+            })
+            .await
+            .ok();
+            let _ = this.update(cx, |app, cx| {
+                if app.develop.entry_id == eid
+                    && app.develop.zoom_gen == zoom_gen
+                    && app.develop.zoom > 1.05
+                    && !app.develop.show_before
+                {
+                    app.schedule_detail_tiles(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Pre-renders the neutral "Before" frame asynchronously once per entry+geometry so
+    /// holding `Before · \` swaps instantaneously with 0ms delay.
+    pub fn schedule_before_preview_render(&mut self, cx: &mut Context<Self>) {
+        let Some(source) = self.develop.source.clone() else {
+            return;
+        };
+        let mut before_doc = self.develop.doc.neutral_before_doc();
+        if self.develop.panel_mode == DevelopPanelMode::Crop {
+            before_doc.geometry.crop.enabled = false;
+        }
+        let geom_key = format!(
+            "{}:{}:{:.4}:{:.4}:{:.4}:{:.4}:{}:{:.3}:{}:{}",
+            self.develop.entry_id,
+            before_doc.geometry.crop.enabled,
+            before_doc.geometry.crop.x,
+            before_doc.geometry.crop.y,
+            before_doc.geometry.crop.width,
+            before_doc.geometry.crop.height,
+            before_doc.geometry.orientation.quarter_turns,
+            before_doc.geometry.orientation.fine_angle_degrees,
+            before_doc.geometry.orientation.flip_horizontal,
+            before_doc.geometry.orientation.flip_vertical,
+        );
+        if self.develop.before_geom_key == geom_key && self.develop.before_image.is_some() {
+            return;
+        }
+        self.develop.before_geom_key = geom_key.clone();
+
+        let geom = CanonicalGeometry::from_doc(
+            source.width,
+            source.height,
+            source.exif_orientation,
+            before_doc.optics.manual_distortion,
+            &before_doc.geometry,
+        );
+        let (cw, ch) = cropped_output_dimensions(&geom);
+        let (out_w, out_h) = fit_dimensions(cw, ch, 2048);
+        let pipeline = self.pipeline.clone();
+        let rt = self.tokio_rt.clone();
+        let eid = self.develop.entry_id.clone();
+        let session_key = format!("before-{eid}");
+
+        cx.spawn(async move |this, cx| {
+            let res = rt
+                .spawn_blocking(move || {
+                    let out = pipeline.renderer.render(
+                        &session_key,
+                        &source,
+                        &before_doc,
+                        &darkroom_engine::v3::renderer::RenderRequest {
+                            output_width: out_w,
+                            output_height: out_h,
+                            region: None,
+                            quality: RenderQuality::Preview,
+                            pixel_format: OutputPixelFormat::Bgra8,
+                            compute_histogram: false,
+                            sampled_histogram: true,
+                            want_tone_input: false,
+                            want_scene_headroom: false,
+                        },
+                        &HashMap::new(),
+                    );
+                    pipeline.renderer.release_session(&session_key);
+                    out
+                })
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| r);
+
+            let _ = this.update(cx, |app, cx| {
+                if app.develop.entry_id != eid || app.develop.before_geom_key != geom_key {
+                    return;
+                }
+                if let Ok(rendered) = res
+                    && let Some(ri) =
+                        bgra_vec_to_render_image(rendered.width, rendered.height, rendered.pixels)
+                {
+                    if let Some(old) = app.develop.before_image.replace(ri) {
+                        app.pending_drop_images.push(old);
+                    }
+                    if app.develop.show_before {
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
     pub fn schedule_detail_tiles(&mut self, cx: &mut Context<Self>) {
+        if self.develop.show_before {
+            return;
+        }
         let Some(full_src) = self.develop.full_source.clone() else {
             return;
         };
-        let mut doc = if self.develop.show_before {
-            self.develop.doc.neutral_before_doc()
-        } else {
-            self.develop.doc.clone()
-        };
+        let mut doc = self.develop.doc.clone();
         if self.develop.panel_mode == DevelopPanelMode::Crop {
             doc.geometry.crop.enabled = false;
         }
@@ -2770,11 +3502,12 @@ impl DarkroomApp {
             &doc.geometry,
         );
         let (full_w, full_h) = cropped_output_dimensions(&geom);
-        let center_x = ((0.5 - self.develop.pan.0 as f64 / self.develop.zoom.max(1.0) as f64)
-            .clamp(0.0, 1.0)
+        let (fit_w, fit_h) = self.develop_fit_size();
+        let draw_w = (fit_w * self.develop.zoom.max(1.0)).max(1.0);
+        let draw_h = (fit_h * self.develop.zoom.max(1.0)).max(1.0);
+        let center_x = ((0.5 - self.develop.pan.0 as f64 / draw_w as f64).clamp(0.0, 1.0)
             * full_w as f64) as u32;
-        let center_y = ((0.5 - self.develop.pan.1 as f64 / self.develop.zoom.max(1.0) as f64)
-            .clamp(0.0, 1.0)
+        let center_y = ((0.5 - self.develop.pan.1 as f64 / draw_h as f64).clamp(0.0, 1.0)
             * full_h as f64) as u32;
 
         // Render a 3x3 grid of 384px detail tiles centered on viewport focus!
@@ -3139,6 +3872,10 @@ impl DarkroomApp {
         self.compare.candidate_zoom = 1.0;
         self.compare.pan_select = (0.0, 0.0);
         self.compare.pan_candidate = (0.0, 0.0);
+        self.compare.select_zoom_anim = None;
+        self.compare.candidate_zoom_anim = None;
+        self.compare.drag_state = None;
+        self.compare.is_panning = false;
         self.compare.select_image = None;
         self.compare.candidate_image = None;
         self.compare.select_error = None;
@@ -3375,5 +4112,42 @@ impl DarkroomApp {
                 .focus_handle(cx)
                 .focus(window, cx);
         }
+    }
+}
+
+#[cfg(test)]
+mod zoom_and_grid_tests {
+    use super::*;
+
+    #[test]
+    fn cubic_bezier_ease_out_is_monotonic_and_fast_out() {
+        assert_eq!(cubic_bezier_ease_out(0.0), 0.0);
+        assert_eq!(cubic_bezier_ease_out(1.0), 1.0);
+        let q1 = cubic_bezier_ease_out(0.25);
+        let half = cubic_bezier_ease_out(0.5);
+        let q3 = cubic_bezier_ease_out(0.75);
+        assert!(q1 > 0.5 && q1 < half && half < q3 && q3 < 1.0);
+    }
+
+    #[test]
+    fn clamp_pan_keeps_edges_inside_viewport() {
+        assert_eq!(clamp_pan_px((50.0, -40.0), 1.0, 900.0, 600.0, 1000.0, 700.0), (0.0, 0.0));
+        // At 2x zoom: draw=(1800, 1200) in viewport (1000, 700) -> max pan = (400, 250)
+        assert_eq!(
+            clamp_pan_px((600.0, -400.0), 2.0, 900.0, 600.0, 1000.0, 700.0),
+            (400.0, -250.0)
+        );
+        assert_eq!(
+            clamp_pan_px((-120.0, 80.0), 2.0, 900.0, 600.0, 1000.0, 700.0),
+            (-120.0, 80.0)
+        );
+    }
+
+    #[test]
+    fn quantized_thumb_edge_uses_stable_two_tier_buckets() {
+        assert_eq!(quantized_thumb_edge(120.0), 384);
+        assert_eq!(quantized_thumb_edge(192.0), 384);
+        assert_eq!(quantized_thumb_edge(220.0), 640);
+        assert_eq!(quantized_thumb_edge(320.0), 640);
     }
 }

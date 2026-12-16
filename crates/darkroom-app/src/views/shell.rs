@@ -960,6 +960,31 @@ impl Render for DarkroomApp {
             .relative()
             .flex()
             .overflow_hidden()
+            // Hold `\` to preview neutral Before in Develop (matches DevelopCanvas.tsx)
+            .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
+                if !this.has_blocking_overlay()
+                    && matches!(this.route, AppRoute::Develop { .. })
+                    && ev.keystroke.key == "\\"
+                    && !ev.keystroke.modifiers.platform
+                    && !ev.keystroke.modifiers.control
+                    && !this.develop.show_before
+                {
+                    this.develop.show_before = true;
+                    if this.develop.before_image.is_none() {
+                        this.schedule_before_preview_render(cx);
+                    }
+                    cx.notify();
+                }
+            }))
+            .on_key_up(cx.listener(|this, ev: &gpui::KeyUpEvent, _, cx| {
+                if matches!(this.route, AppRoute::Develop { .. })
+                    && ev.keystroke.key == "\\"
+                    && this.develop.show_before
+                {
+                    this.develop.show_before = false;
+                    cx.notify();
+                }
+            }))
             // Global action handlers
             .on_action(cx.listener(|this, _: &QuitApp, _, cx| {
                 this.backend.shutdown();
@@ -1278,28 +1303,30 @@ impl Render for DarkroomApp {
             }))
             .on_action(cx.listener(|this, _: &ZoomIn, _, cx| {
                 if matches!(this.route, AppRoute::Develop { .. }) {
-                    this.develop.zoom = (this.develop.zoom * 1.25).min(8.0);
-                    if this.develop.zoom > 1.05 {
-                        this.schedule_detail_tiles(cx);
-                    }
-                    cx.notify();
+                    this.step_develop_zoom(1.0, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &ZoomOut, _, cx| {
                 if matches!(this.route, AppRoute::Develop { .. }) {
-                    this.develop.zoom = (this.develop.zoom / 1.25).max(1.0);
-                    if this.develop.zoom <= 1.01 {
-                        this.develop.zoom = 1.0;
-                        this.develop.pan = (0.0, 0.0);
-                    }
-                    cx.notify();
+                    this.step_develop_zoom(-1.0, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ZoomFit, _, cx| {
+                if matches!(this.route, AppRoute::Develop { .. }) {
+                    this.fit_develop_zoom(cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ZoomActual, _, cx| {
+                if matches!(this.route, AppRoute::Develop { .. }) {
+                    this.actual_develop_zoom(cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &ToggleBefore, _, cx| {
                 if matches!(this.route, AppRoute::Develop { .. }) {
                     this.develop.show_before = !this.develop.show_before;
-                    this.develop.detail_tiles.clear();
-                    this.schedule_develop_render(false, cx);
+                    if this.develop.show_before && this.develop.before_image.is_none() {
+                        this.schedule_before_preview_render(cx);
+                    }
                     cx.notify();
                 }
             }))

@@ -1,11 +1,24 @@
+use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Mutex, OnceLock};
 
 use gpui::{
-    App, Bounds, CursorStyle, Div, ElementId, Hsla, InteractiveElement, MouseButton,
+    App, Bounds, CursorStyle, DispatchPhase, Div, ElementId, Hsla, InteractiveElement, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Styled, Window, canvas,
     div, prelude::*, px, rgb, rgb_to_hsla, size,
 };
+
+#[derive(Default)]
+struct SliderRegistry {
+    bounds: HashMap<String, Bounds<Pixels>>,
+    active_id: Option<String>,
+    last_val: f64,
+}
+
+fn slider_registry() -> &'static Mutex<SliderRegistry> {
+    static REG: OnceLock<Mutex<SliderRegistry>> = OnceLock::new();
+    REG.get_or_init(|| Mutex::new(SliderRegistry::default()))
+}
 
 use super::theme::Theme;
 
@@ -218,28 +231,15 @@ pub fn develop_slider_row(
     let on_change = Rc::new(on_change);
     let on_commit = Rc::new(on_commit);
 
-    let track_bounds: Arc<Mutex<Option<Bounds<Pixels>>>> = Arc::new(Mutex::new(None));
-    let dragging: Arc<Mutex<bool>> = Arc::new(Mutex::new(false));
-    let last_val: Arc<Mutex<f64>> = Arc::new(Mutex::new(props.value));
-
-    let bounds_paint = track_bounds.clone();
-    let bounds_down = track_bounds.clone();
-    let bounds_move = track_bounds.clone();
-
-    let drag_down = dragging.clone();
-    let drag_move = dragging.clone();
-    let drag_up = dragging.clone();
-    let drag_up_out = dragging.clone();
-
-    let val_down = last_val.clone();
-    let val_move = last_val.clone();
-    let val_up = last_val.clone();
-    let val_up_out = last_val.clone();
+    let key = format!("dev-{}", props.id);
+    let key_paint = key.clone();
+    let key_down = key.clone();
+    let key_move = key.clone();
+    let key_up = key.clone();
 
     let change_down = on_change.clone();
     let change_move = on_change.clone();
     let commit_up = on_commit.clone();
-    let commit_up_out = on_commit.clone();
     let commit_reset = on_commit.clone();
     let commit_dbl = on_commit.clone();
 
@@ -251,8 +251,8 @@ pub fn develop_slider_row(
 
     let track_canvas = canvas(
         move |bounds, _window, _cx| {
-            if let Ok(mut b) = bounds_paint.lock() {
-                *b = Some(bounds);
+            if let Ok(mut reg) = slider_registry().lock() {
+                reg.bounds.insert(key_paint.clone(), bounds);
             }
             bounds
         },
@@ -265,6 +265,64 @@ pub fn develop_slider_row(
                 Theme::text_dim(),
                 window,
             );
+            if !disabled {
+                let km = key_move.clone();
+                let cm = change_move.clone();
+                window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Bubble {
+                        return;
+                    }
+                    let next = {
+                        let Ok(mut reg) = slider_registry().lock() else {
+                            return;
+                        };
+                        if reg.active_id.as_deref() != Some(km.as_str()) {
+                            return;
+                        }
+                        if !ev.dragging() {
+                            reg.active_id = None;
+                            return;
+                        }
+                        let Some(&b) = reg.bounds.get(&km) else {
+                            return;
+                        };
+                        let w: f32 = b.size.width.into();
+                        let rel: f32 = (ev.position.x - b.origin.x).into();
+                        let t = (rel / w.max(1.0)).clamp(0.0, 1.0) as f64;
+                        let v = snap_value(min + t * span, min, max, step);
+                        if (v - reg.last_val).abs() > 1e-9 {
+                            reg.last_val = v;
+                            Some(v)
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some(v) = next {
+                        cm(v, window, cx);
+                    }
+                });
+
+                let ku = key_up.clone();
+                let cu = commit_up.clone();
+                window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Bubble || ev.button != MouseButton::Left {
+                        return;
+                    }
+                    let committed = {
+                        let Ok(mut reg) = slider_registry().lock() else {
+                            return;
+                        };
+                        if reg.active_id.as_deref() != Some(ku.as_str()) {
+                            return;
+                        }
+                        reg.active_id = None;
+                        Some(reg.last_val)
+                    };
+                    if let Some(v) = committed {
+                        cu(v, window, cx);
+                    }
+                });
+            }
         },
     )
     .size_full();
@@ -302,79 +360,31 @@ pub fn develop_slider_row(
         track_el = track_el
             .cursor(CursorStyle::ResizeLeftRight)
             .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, window, cx| {
+                cx.stop_propagation();
                 if ev.click_count >= 2 {
+                    if let Ok(mut reg) = slider_registry().lock() {
+                        reg.active_id = None;
+                    }
                     commit_dbl(reset_value, window, cx);
                     return;
                 }
-                if let Ok(b) = bounds_down.lock()
-                    && let Some(bounds) = *b
-                {
-                    let w: f32 = bounds.size.width.into();
-                    let rel: f32 = (ev.position.x - bounds.origin.x).into();
+                let clicked = {
+                    let Ok(mut reg) = slider_registry().lock() else {
+                        return;
+                    };
+                    let Some(&b) = reg.bounds.get(&key_down) else {
+                        return;
+                    };
+                    let w: f32 = b.size.width.into();
+                    let rel: f32 = (ev.position.x - b.origin.x).into();
                     let t = (rel / w.max(1.0)).clamp(0.0, 1.0) as f64;
                     let v = snap_value(min + t * span, min, max, step);
-                    if let Ok(mut d) = drag_down.lock() {
-                        *d = true;
-                    }
-                    if let Ok(mut lv) = val_down.lock() {
-                        *lv = v;
-                    }
+                    reg.active_id = Some(key_down.clone());
+                    reg.last_val = v;
+                    Some(v)
+                };
+                if let Some(v) = clicked {
                     change_down(v, window, cx);
-                }
-            })
-            .on_mouse_move(move |ev: &MouseMoveEvent, window, cx| {
-                let is_dragging = drag_move.lock().map(|d| *d).unwrap_or(false);
-                if !is_dragging {
-                    return;
-                }
-                if !ev.dragging() {
-                    if let Ok(mut d) = drag_move.lock() {
-                        *d = false;
-                    }
-                    return;
-                }
-                if let Ok(b) = bounds_move.lock()
-                    && let Some(bounds) = *b
-                {
-                    let w: f32 = bounds.size.width.into();
-                    let rel: f32 = (ev.position.x - bounds.origin.x).into();
-                    let t = (rel / w.max(1.0)).clamp(0.0, 1.0) as f64;
-                    let v = snap_value(min + t * span, min, max, step);
-                    let prev = val_move.lock().map(|lv| *lv).unwrap_or(f64::NAN);
-                    if (v - prev).abs() > 1e-9 {
-                        if let Ok(mut lv) = val_move.lock() {
-                            *lv = v;
-                        }
-                        change_move(v, window, cx);
-                    }
-                }
-            })
-            .on_mouse_up(MouseButton::Left, move |_ev: &MouseUpEvent, window, cx| {
-                let was_dragging = drag_up
-                    .lock()
-                    .map(|mut d| {
-                        let prev = *d;
-                        *d = false;
-                        prev
-                    })
-                    .unwrap_or(false);
-                if was_dragging {
-                    let v = val_up.lock().map(|lv| *lv).unwrap_or(reset_value);
-                    commit_up(v, window, cx);
-                }
-            })
-            .on_mouse_up_out(MouseButton::Left, move |_ev: &MouseUpEvent, window, cx| {
-                let was_dragging = drag_up_out
-                    .lock()
-                    .map(|mut d| {
-                        let prev = *d;
-                        *d = false;
-                        prev
-                    })
-                    .unwrap_or(false);
-                if was_dragging {
-                    let v = val_up_out.lock().map(|lv| *lv).unwrap_or(reset_value);
-                    commit_up_out(v, window, cx);
                 }
             });
     }
@@ -422,29 +432,23 @@ pub fn thin_slider(
     disabled: bool,
     on_change: impl Fn(f64, &mut Window, &mut App) + 'static,
 ) -> Div {
+    let id_el: ElementId = id.into();
     let span = (max - min).max(1e-9);
     let frac = ((value - min) / span).clamp(0.0, 1.0) as f32;
     let on_change = Rc::new(on_change);
-    let track_bounds: Arc<Mutex<Option<Bounds<Pixels>>>> = Arc::new(Mutex::new(None));
-    let dragging: Arc<Mutex<bool>> = Arc::new(Mutex::new(false));
-    let last_val: Arc<Mutex<f64>> = Arc::new(Mutex::new(value));
+    let key = format!("thin-{id_el}");
+    let key_paint = key.clone();
+    let key_down = key.clone();
+    let key_move = key.clone();
+    let key_up = key.clone();
 
-    let bp = track_bounds.clone();
-    let bd = track_bounds.clone();
-    let bm = track_bounds.clone();
-    let dd = dragging.clone();
-    let dm = dragging.clone();
-    let du = dragging.clone();
-    let du2 = dragging.clone();
-    let vd = last_val.clone();
-    let vm = last_val.clone();
     let cd = on_change.clone();
     let cm = on_change.clone();
 
     let track_canvas = canvas(
         move |bounds, _, _| {
-            if let Ok(mut b) = bp.lock() {
-                *b = Some(bounds);
+            if let Ok(mut reg) = slider_registry().lock() {
+                reg.bounds.insert(key_paint.clone(), bounds);
             }
             bounds
         },
@@ -457,12 +461,61 @@ pub fn thin_slider(
                 Theme::border(),
                 window,
             );
+            if !disabled {
+                let km = key_move.clone();
+                let cm = cm.clone();
+                window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Bubble {
+                        return;
+                    }
+                    let next = {
+                        let Ok(mut reg) = slider_registry().lock() else {
+                            return;
+                        };
+                        if reg.active_id.as_deref() != Some(km.as_str()) {
+                            return;
+                        }
+                        if !ev.dragging() {
+                            reg.active_id = None;
+                            return;
+                        }
+                        let Some(&b) = reg.bounds.get(&km) else {
+                            return;
+                        };
+                        let w: f32 = b.size.width.into();
+                        let rel: f32 = (ev.position.x - b.origin.x).into();
+                        let t = (rel / w.max(1.0)).clamp(0.0, 1.0) as f64;
+                        let v = snap_value(min + t * span, min, max, step);
+                        if (v - reg.last_val).abs() > 1e-9 {
+                            reg.last_val = v;
+                            Some(v)
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some(v) = next {
+                        cm(v, window, cx);
+                    }
+                });
+
+                let ku = key_up.clone();
+                window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, _| {
+                    if phase != DispatchPhase::Bubble || ev.button != MouseButton::Left {
+                        return;
+                    }
+                    if let Ok(mut reg) = slider_registry().lock()
+                        && reg.active_id.as_deref() == Some(ku.as_str())
+                    {
+                        reg.active_id = None;
+                    }
+                });
+            }
         },
     )
     .size_full();
 
     let mut inner = div()
-        .id(id)
+        .id(id_el)
         .w(px(width_px))
         .h(px(18.0))
         .relative()
@@ -472,56 +525,24 @@ pub fn thin_slider(
         inner = inner
             .cursor(CursorStyle::ResizeLeftRight)
             .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, window, cx| {
-                if let Ok(b) = bd.lock()
-                    && let Some(bounds) = *b
-                {
-                    let w: f32 = bounds.size.width.into();
-                    let rel: f32 = (ev.position.x - bounds.origin.x).into();
+                cx.stop_propagation();
+                let clicked = {
+                    let Ok(mut reg) = slider_registry().lock() else {
+                        return;
+                    };
+                    let Some(&b) = reg.bounds.get(&key_down) else {
+                        return;
+                    };
+                    let w: f32 = b.size.width.into();
+                    let rel: f32 = (ev.position.x - b.origin.x).into();
                     let t = (rel / w.max(1.0)).clamp(0.0, 1.0) as f64;
                     let v = snap_value(min + t * span, min, max, step);
-                    if let Ok(mut d) = dd.lock() {
-                        *d = true;
-                    }
-                    if let Ok(mut lv) = vd.lock() {
-                        *lv = v;
-                    }
+                    reg.active_id = Some(key_down.clone());
+                    reg.last_val = v;
+                    Some(v)
+                };
+                if let Some(v) = clicked {
                     cd(v, window, cx);
-                }
-            })
-            .on_mouse_move(move |ev: &MouseMoveEvent, window, cx| {
-                if !dm.lock().map(|d| *d).unwrap_or(false) {
-                    return;
-                }
-                if !ev.dragging() {
-                    if let Ok(mut d) = dm.lock() {
-                        *d = false;
-                    }
-                    return;
-                }
-                if let Ok(b) = bm.lock()
-                    && let Some(bounds) = *b
-                {
-                    let w: f32 = bounds.size.width.into();
-                    let rel: f32 = (ev.position.x - bounds.origin.x).into();
-                    let t = (rel / w.max(1.0)).clamp(0.0, 1.0) as f64;
-                    let v = snap_value(min + t * span, min, max, step);
-                    let prev = vm.lock().map(|lv| *lv).unwrap_or(f64::NAN);
-                    if (v - prev).abs() > 1e-9 {
-                        if let Ok(mut lv) = vm.lock() {
-                            *lv = v;
-                        }
-                        cm(v, window, cx);
-                    }
-                }
-            })
-            .on_mouse_up(MouseButton::Left, move |_, _, _| {
-                if let Ok(mut d) = du.lock() {
-                    *d = false;
-                }
-            })
-            .on_mouse_up_out(MouseButton::Left, move |_, _, _| {
-                if let Ok(mut d) = du2.lock() {
-                    *d = false;
                 }
             });
     }

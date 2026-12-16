@@ -1,11 +1,12 @@
-use std::sync::{Arc, Mutex};
-
 use gpui::{
-    Bounds, Context, Corners, Div, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point,
-    Window, canvas, div, point, prelude::*, px, size,
+    Bounds, Context, Corners, CursorStyle, Div, MouseButton, MouseDownEvent, MouseMoveEvent,
+    Pixels, ScrollWheelEvent, Window, canvas, div, point, prelude::*, px, size,
 };
 
-use crate::state::app_state::{AppRoute, ComparePane, DarkroomApp};
+use crate::state::app_state::{
+    AppRoute, CompareDragState, ComparePane, DarkroomApp, ZoomAnimation, clamp_pan_px,
+    fit_image_in_viewport,
+};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::theme::{COLOR_LABELS, Theme};
 use crate::ui::widgets::{divider_v, ghost_button, outline_button, secondary_button};
@@ -15,36 +16,155 @@ fn compute_pane_rect(
     img_w: f32,
     img_h: f32,
     zoom: f32,
-    pan: (f32, f32),
+    pan_px: (f32, f32),
 ) -> Bounds<Pixels> {
     let vw: f32 = viewport.size.width.into();
     let vh: f32 = viewport.size.height.into();
     let vx: f32 = viewport.origin.x.into();
     let vy: f32 = viewport.origin.y.into();
-    let aspect = (img_w / img_h.max(1.0)).max(0.05);
-    let pad = 16.0f32;
-    let avail_w = (vw - pad * 2.0).max(32.0);
-    let avail_h = (vh - pad * 2.0).max(32.0);
-    let (fit_w, fit_h) = if avail_w / avail_h > aspect {
-        (avail_h * aspect, avail_h)
-    } else {
-        (avail_w, avail_w / aspect)
-    };
+    let (fit_w, fit_h) = fit_image_in_viewport(viewport, img_w, img_h, 16.0);
     let draw_w = fit_w * zoom;
     let draw_h = fit_h * zoom;
-    let cx = vx + vw * 0.5 + pan.0 * draw_w;
-    let cy = vy + vh * 0.5 + pan.1 * draw_h;
+    let cx = vx + vw * 0.5 + pan_px.0;
+    let cy = vy + vh * 0.5 + pan_px.1;
     Bounds::new(
         point(px(cx - draw_w * 0.5), px(cy - draw_h * 0.5)),
         size(px(draw_w), px(draw_h)),
     )
 }
 
+fn clamp_compare_pane_pan(
+    viewport: Option<Bounds<Pixels>>,
+    img_dims: (f32, f32),
+    pan: (f32, f32),
+    scale: f32,
+) -> (f32, f32) {
+    let Some(vp) = viewport else {
+        return if scale <= 1.001 { (0.0, 0.0) } else { pan };
+    };
+    let (fit_w, fit_h) = fit_image_in_viewport(vp, img_dims.0, img_dims.1, 16.0);
+    let vw: f32 = vp.size.width.into();
+    let vh: f32 = vp.size.height.into();
+    clamp_pan_px(pan, scale, fit_w, fit_h, vw, vh)
+}
+
+fn animate_compare_zoom(
+    app: &mut DarkroomApp,
+    pane: ComparePane,
+    to_scale: f32,
+    to_pan: (f32, f32),
+    img_dims: (f32, f32),
+    cx: &mut Context<DarkroomApp>,
+) {
+    let linked = app.view_settings.linked_compare;
+    let apply_one = |z: &mut f32,
+                     p: &mut (f32, f32),
+                     anim: &mut Option<ZoomAnimation>,
+                     vp: Option<Bounds<Pixels>>,
+                     dims: (f32, f32)| {
+        let (from_s, from_p) = anim.map(|a| {
+            let (s, pan, _) = a.sample();
+            (s, pan)
+        }).unwrap_or((*z, *p));
+        let clamped_s = if to_scale <= 1.005 { 1.0 } else { to_scale.clamp(1.0, 8.0) };
+        let clamped_p = clamp_compare_pane_pan(vp, dims, to_pan, clamped_s);
+        *z = clamped_s;
+        *p = clamped_p;
+        *anim = Some(ZoomAnimation::new(from_s, from_p, clamped_s, clamped_p));
+    };
+
+    if linked {
+        app.compare.zoom = if to_scale <= 1.005 { 1.0 } else { to_scale.clamp(1.0, 8.0) };
+        let sel_dims = app
+            .compare
+            .select_image
+            .as_ref()
+            .map(|ri| {
+                let sz = ri.size(0);
+                (sz.width.0 as f32, sz.height.0 as f32)
+            })
+            .unwrap_or(img_dims);
+        let cand_dims = app
+            .compare
+            .candidate_image
+            .as_ref()
+            .map(|ri| {
+                let sz = ri.size(0);
+                (sz.width.0 as f32, sz.height.0 as f32)
+            })
+            .unwrap_or(img_dims);
+        let svp = app.compare.select_viewport;
+        let cvp = app.compare.candidate_viewport;
+        apply_one(
+            &mut app.compare.select_zoom,
+            &mut app.compare.pan_select,
+            &mut app.compare.select_zoom_anim,
+            svp,
+            sel_dims,
+        );
+        apply_one(
+            &mut app.compare.candidate_zoom,
+            &mut app.compare.pan_candidate,
+            &mut app.compare.candidate_zoom_anim,
+            cvp,
+            cand_dims,
+        );
+    } else {
+        match pane {
+            ComparePane::Select => {
+                let svp = app.compare.select_viewport;
+                apply_one(
+                    &mut app.compare.select_zoom,
+                    &mut app.compare.pan_select,
+                    &mut app.compare.select_zoom_anim,
+                    svp,
+                    img_dims,
+                );
+            }
+            ComparePane::Candidate => {
+                let cvp = app.compare.candidate_viewport;
+                apply_one(
+                    &mut app.compare.candidate_zoom,
+                    &mut app.compare.pan_candidate,
+                    &mut app.compare.candidate_zoom_anim,
+                    cvp,
+                    img_dims,
+                );
+            }
+        }
+    }
+    cx.notify();
+}
+
 pub fn render_compare_view(
-    app: &DarkroomApp,
-    _window: &mut Window,
+    app: &mut DarkroomApp,
+    window: &mut Window,
     cx: &mut Context<DarkroomApp>,
 ) -> Div {
+    let (select_zoom, pan_select) = if let Some(anim) = app.compare.select_zoom_anim {
+        let (s, p, done) = anim.sample();
+        if done {
+            app.compare.select_zoom_anim = None;
+            (app.compare.select_zoom, app.compare.pan_select)
+        } else {
+            window.request_animation_frame();
+            (s, p)
+        }
+    } else {
+        (app.compare.select_zoom, app.compare.pan_select)
+    };
+    let (candidate_zoom, pan_candidate) = if let Some(anim) = app.compare.candidate_zoom_anim {
+        let (s, p, done) = anim.sample();
+        if done {
+            app.compare.candidate_zoom_anim = None;
+            (app.compare.candidate_zoom, app.compare.pan_candidate)
+        } else {
+            window.request_animation_frame();
+            (s, p)
+        }
+    } else {
+        (app.compare.candidate_zoom, app.compare.pan_candidate)
+    };
     let (select_id, candidate_id, ordered_ids, active_pane) = match &app.route {
         AppRoute::Compare {
             select_id,
@@ -71,8 +191,8 @@ pub fn render_compare_view(
         .unwrap_or_default();
     let linked = app.view_settings.linked_compare;
     let active_zoom = match active_pane {
-        ComparePane::Select => app.compare.select_zoom,
-        ComparePane::Candidate => app.compare.candidate_zoom,
+        ComparePane::Select => select_zoom,
+        ComparePane::Candidate => candidate_zoom,
     };
 
     let candidates: Vec<String> = ordered_ids
@@ -300,42 +420,28 @@ pub fn render_compare_view(
                         .child(
                             ghost_button("cmp-fit", "Fit", active_zoom <= 1.05).on_click(
                                 cx.listener(move |this, _, _, cx| {
-                                    if this.view_settings.linked_compare {
-                                        this.compare.zoom = 1.0;
-                                        this.compare.select_zoom = 1.0;
-                                        this.compare.candidate_zoom = 1.0;
-                                        this.compare.pan_select = (0.0, 0.0);
-                                        this.compare.pan_candidate = (0.0, 0.0);
-                                    } else {
-                                        match active_pane {
-                                            ComparePane::Select => {
-                                                this.compare.select_zoom = 1.0;
-                                                this.compare.pan_select = (0.0, 0.0);
-                                            }
-                                            ComparePane::Candidate => {
-                                                this.compare.candidate_zoom = 1.0;
-                                                this.compare.pan_candidate = (0.0, 0.0);
-                                            }
-                                        }
-                                    }
-                                    cx.notify();
+                                    animate_compare_zoom(
+                                        this,
+                                        active_pane,
+                                        1.0,
+                                        (0.0, 0.0),
+                                        (1600.0, 1067.0),
+                                        cx,
+                                    );
                                 }),
                             ),
                         )
                         .child(
                             ghost_button("cmp-100", "100%", active_zoom > 1.05).on_click(
                                 cx.listener(move |this, _, _, cx| {
-                                    if this.view_settings.linked_compare {
-                                        this.compare.zoom = 2.5;
-                                        this.compare.select_zoom = 2.5;
-                                        this.compare.candidate_zoom = 2.5;
-                                    } else {
-                                        match active_pane {
-                                            ComparePane::Select => this.compare.select_zoom = 2.5,
-                                            ComparePane::Candidate => this.compare.candidate_zoom = 2.5,
-                                        }
-                                    }
-                                    cx.notify();
+                                    animate_compare_zoom(
+                                        this,
+                                        active_pane,
+                                        2.5,
+                                        (0.0, 0.0),
+                                        (1600.0, 1067.0),
+                                        cx,
+                                    );
                                 }),
                             ),
                         ),
@@ -380,8 +486,9 @@ pub fn render_compare_view(
                     sel_rel,
                     app.compare.select_image.clone(),
                     app.compare.select_error.clone(),
-                    app.compare.select_zoom,
-                    app.compare.pan_select,
+                    select_zoom,
+                    pan_select,
+                    app.compare.is_panning,
                     active_pane == ComparePane::Select,
                     ComparePane::Select,
                     cx,
@@ -392,8 +499,9 @@ pub fn render_compare_view(
                     cand_rel,
                     app.compare.candidate_image.clone(),
                     app.compare.candidate_error.clone(),
-                    app.compare.candidate_zoom,
-                    app.compare.pan_candidate,
+                    candidate_zoom,
+                    pan_candidate,
+                    app.compare.is_panning,
                     active_pane == ComparePane::Candidate,
                     ComparePane::Candidate,
                     cx,
@@ -470,6 +578,7 @@ fn render_compare_pane(
     error: Option<String>,
     zoom: f32,
     pan: (f32, f32),
+    is_panning: bool,
     active: bool,
     pane: ComparePane,
     cx: &mut Context<DarkroomApp>,
@@ -481,15 +590,14 @@ fn render_compare_pane(
             (sz.width.0 as f32, sz.height.0 as f32)
         })
         .unwrap_or((1600.0, 1067.0));
-
-    let vp_bounds: Arc<Mutex<Option<Bounds<Pixels>>>> = Arc::new(Mutex::new(None));
-    let drag_start: Arc<Mutex<Option<(Point<Pixels>, (f32, f32))>>> = Arc::new(Mutex::new(None));
-    let vp_paint = vp_bounds.clone();
-    let vp_move = vp_bounds.clone();
-    let ds_down = drag_start.clone();
-    let ds_move = drag_start.clone();
-    let ds_up = drag_start.clone();
-    let ds_up_out = drag_start.clone();
+    let entity_vp = cx.entity().clone();
+    let cursor_style = if is_panning {
+        CursorStyle::ClosedHand
+    } else if zoom > 1.01 {
+        CursorStyle::OpenHand
+    } else {
+        CursorStyle::PointingHand
+    };
 
     div()
         .id(gpui::ElementId::Name(format!("cmp-pane-{badge}").into()))
@@ -502,80 +610,172 @@ fn render_compare_pane(
         .flex_col()
         .overflow_hidden()
         .relative()
-        .cursor_pointer()
+        .cursor(cursor_style)
+        .on_scroll_wheel(cx.listener(move |this, ev: &ScrollWheelEvent, _, cx| {
+            let dy: f32 = ev.delta.pixel_delta(px(16.0)).y.into();
+            if dy.abs() < 1e-4 {
+                return;
+            }
+            let (cur_z, cur_p, vp) = match pane {
+                ComparePane::Select => {
+                    this.compare.select_zoom_anim = None;
+                    (
+                        this.compare.select_zoom,
+                        this.compare.pan_select,
+                        this.compare.select_viewport,
+                    )
+                }
+                ComparePane::Candidate => {
+                    this.compare.candidate_zoom_anim = None;
+                    (
+                        this.compare.candidate_zoom,
+                        this.compare.pan_candidate,
+                        this.compare.candidate_viewport,
+                    )
+                }
+            };
+            let factor = (dy.clamp(-100.0, 100.0) * 0.002).exp();
+            let new_z = (cur_z * factor).clamp(1.0, 8.0);
+            let next_pan = if new_z <= 1.005 {
+                (0.0, 0.0)
+            } else if let Some(vp) = vp {
+                let vx: f32 = vp.origin.x.into();
+                let vy: f32 = vp.origin.y.into();
+                let vw: f32 = vp.size.width.into();
+                let vh: f32 = vp.size.height.into();
+                let mx: f32 = ev.position.x.into();
+                let my: f32 = ev.position.y.into();
+                let px_rel = mx - (vx + vw * 0.5);
+                let py_rel = my - (vy + vh * 0.5);
+                let ratio = new_z / cur_z.max(1e-4);
+                let ox = px_rel - (px_rel - cur_p.0) * ratio;
+                let oy = py_rel - (py_rel - cur_p.1) * ratio;
+                clamp_compare_pane_pan(Some(vp), img_dims, (ox, oy), new_z)
+            } else {
+                cur_p
+            };
+            let snapped_z = if new_z <= 1.005 { 1.0 } else { new_z };
+            if this.view_settings.linked_compare {
+                this.compare.select_zoom_anim = None;
+                this.compare.candidate_zoom_anim = None;
+                this.compare.zoom = snapped_z;
+                this.compare.select_zoom = snapped_z;
+                this.compare.candidate_zoom = snapped_z;
+                this.compare.pan_select = next_pan;
+                this.compare.pan_candidate = next_pan;
+            } else {
+                match pane {
+                    ComparePane::Select => {
+                        this.compare.select_zoom = snapped_z;
+                        this.compare.pan_select = next_pan;
+                    }
+                    ComparePane::Candidate => {
+                        this.compare.candidate_zoom = snapped_z;
+                        this.compare.pan_candidate = next_pan;
+                    }
+                }
+            }
+            cx.notify();
+        }))
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                 if let AppRoute::Compare { active_pane, .. } = &mut this.route {
                     *active_pane = pane;
                 }
-                if ev.click_count >= 2 {
-                    let cur_z = match pane {
-                        ComparePane::Select => this.compare.select_zoom,
-                        ComparePane::Candidate => this.compare.candidate_zoom,
-                    };
-                    let next_z = if cur_z <= 1.05 { 2.5 } else { 1.0 };
-                    if this.view_settings.linked_compare {
-                        this.compare.zoom = next_z;
-                        this.compare.select_zoom = next_z;
-                        this.compare.candidate_zoom = next_z;
-                        if next_z <= 1.05 {
-                            this.compare.pan_select = (0.0, 0.0);
-                            this.compare.pan_candidate = (0.0, 0.0);
-                        }
-                    } else {
-                        match pane {
-                            ComparePane::Select => {
-                                this.compare.select_zoom = next_z;
-                                if next_z <= 1.05 {
-                                    this.compare.pan_select = (0.0, 0.0);
-                                }
-                            }
-                            ComparePane::Candidate => {
-                                this.compare.candidate_zoom = next_z;
-                                if next_z <= 1.05 {
-                                    this.compare.pan_candidate = (0.0, 0.0);
-                                }
-                            }
-                        }
-                    }
-                    cx.notify();
-                    return;
-                }
-                let orig_pan = match pane {
-                    ComparePane::Select => this.compare.pan_select,
-                    ComparePane::Candidate => this.compare.pan_candidate,
+                let (cur_z, cur_p, vp) = match pane {
+                    ComparePane::Select => (
+                        this.compare.select_zoom,
+                        this.compare.pan_select,
+                        this.compare.select_viewport,
+                    ),
+                    ComparePane::Candidate => (
+                        this.compare.candidate_zoom,
+                        this.compare.pan_candidate,
+                        this.compare.candidate_viewport,
+                    ),
                 };
-                *ds_down.lock().unwrap() = Some((ev.position, orig_pan));
-                cx.notify();
+                let started_at_fit = cur_z <= 1.01;
+                if started_at_fit {
+                    let target_scale = 2.5f32;
+                    let target_pan = if let Some(vp) = vp {
+                        let rect = compute_pane_rect(vp, img_dims.0, img_dims.1, 1.0, (0.0, 0.0));
+                        let rx: f32 = rect.origin.x.into();
+                        let ry: f32 = rect.origin.y.into();
+                        let rw: f32 = rect.size.width.into();
+                        let rh: f32 = rect.size.height.into();
+                        let px_x: f32 = ev.position.x.into();
+                        let px_y: f32 = ev.position.y.into();
+                        let pos_x = ((px_x - rx) / rw.max(1.0)).clamp(0.0, 1.0);
+                        let pos_y = ((px_y - ry) / rh.max(1.0)).clamp(0.0, 1.0);
+                        let (fit_w, fit_h) = fit_image_in_viewport(vp, img_dims.0, img_dims.1, 16.0);
+                        let raw = (
+                            -(pos_x - 0.5) * fit_w * target_scale,
+                            -(pos_y - 0.5) * fit_h * target_scale,
+                        );
+                        clamp_compare_pane_pan(Some(vp), img_dims, raw, target_scale)
+                    } else {
+                        (0.0, 0.0)
+                    };
+                    animate_compare_zoom(this, pane, target_scale, target_pan, img_dims, cx);
+                    this.compare.is_panning = false;
+                    this.compare.drag_state = Some(CompareDragState {
+                        pane,
+                        start: ev.position,
+                        base_pan: target_pan,
+                        scale: target_scale,
+                        started_at_fit: true,
+                        moved: false,
+                    });
+                } else {
+                    this.compare.select_zoom_anim = None;
+                    this.compare.candidate_zoom_anim = None;
+                    this.compare.is_panning = true;
+                    this.compare.drag_state = Some(CompareDragState {
+                        pane,
+                        start: ev.position,
+                        base_pan: cur_p,
+                        scale: cur_z,
+                        started_at_fit: false,
+                        moved: false,
+                    });
+                    cx.notify();
+                }
             }),
         )
         .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
-            let Some((start, orig_pan)) = *ds_move.lock().unwrap() else {
+            let Some(mut drag) = this.compare.drag_state else {
                 return;
             };
+            if drag.pane != pane {
+                return;
+            }
             if !ev.dragging() {
-                *ds_move.lock().unwrap() = None;
+                this.compare.drag_state = None;
+                this.compare.is_panning = false;
                 return;
             }
-            let cur_z = match pane {
-                ComparePane::Select => this.compare.select_zoom,
-                ComparePane::Candidate => this.compare.candidate_zoom,
-            };
-            if cur_z <= 1.05 {
+            let dx: f32 = (ev.position.x - drag.start.x).into();
+            let dy: f32 = (ev.position.y - drag.start.y).into();
+            if !drag.moved && dx.hypot(dy) > 4.0 {
+                drag.moved = true;
+                this.compare.select_zoom_anim = None;
+                this.compare.candidate_zoom_anim = None;
+                this.compare.is_panning = true;
+                this.compare.drag_state = Some(drag);
+            }
+            if !drag.moved {
                 return;
             }
-            let Some(vp) = *vp_move.lock().unwrap() else {
-                return;
+            let vp = match pane {
+                ComparePane::Select => this.compare.select_viewport,
+                ComparePane::Candidate => this.compare.candidate_viewport,
             };
-            let rect = compute_pane_rect(vp, img_dims.0, img_dims.1, cur_z, orig_pan);
-            let rw: f32 = rect.size.width.into();
-            let rh: f32 = rect.size.height.into();
-            let dx: f32 = (ev.position.x - start.x).into();
-            let dy: f32 = (ev.position.y - start.y).into();
-            let next_pan = (
-                (orig_pan.0 + dx / rw.max(1.0)).clamp(-0.48, 0.48),
-                (orig_pan.1 + dy / rh.max(1.0)).clamp(-0.48, 0.48),
+            let next_pan = clamp_compare_pane_pan(
+                vp,
+                img_dims,
+                (drag.base_pan.0 + dx, drag.base_pan.1 + dy),
+                drag.scale,
             );
             if this.view_settings.linked_compare {
                 this.compare.pan_select = next_pan;
@@ -588,12 +788,29 @@ fn render_compare_pane(
             }
             cx.notify();
         }))
-        .on_mouse_up(MouseButton::Left, move |_, _, _| {
-            *ds_up.lock().unwrap() = None;
-        })
-        .on_mouse_up_out(MouseButton::Left, move |_, _, _| {
-            *ds_up_out.lock().unwrap() = None;
-        })
+        .on_mouse_up(
+            MouseButton::Left,
+            cx.listener(move |this, _, _, cx| {
+                this.compare.is_panning = false;
+                if let Some(drag) = this.compare.drag_state.take()
+                    && drag.pane == pane
+                    && !drag.started_at_fit
+                    && !drag.moved
+                {
+                    animate_compare_zoom(this, pane, 1.0, (0.0, 0.0), img_dims, cx);
+                } else {
+                    cx.notify();
+                }
+            }),
+        )
+        .on_mouse_up_out(
+            MouseButton::Left,
+            cx.listener(move |this, _, _, cx| {
+                this.compare.is_panning = false;
+                this.compare.drag_state = None;
+                cx.notify();
+            }),
+        )
         // Translucent Pane Header with badge + name + relativePath
         .child(
             div()
@@ -606,6 +823,8 @@ fn render_compare_pane(
                 .items_center()
                 .justify_between()
                 .gap(px(8.0))
+                .cursor_default()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
                     div()
                         .flex()
@@ -679,8 +898,13 @@ fn render_compare_pane(
                         .into_any_element()
                 } else if let Some(ri) = image {
                     canvas(
-                        move |bounds, _, _| {
-                            *vp_paint.lock().unwrap() = Some(bounds);
+                        move |bounds, _, cx| {
+                            entity_vp.update(cx, |this, _| match pane {
+                                ComparePane::Select => this.compare.select_viewport = Some(bounds),
+                                ComparePane::Candidate => {
+                                    this.compare.candidate_viewport = Some(bounds)
+                                }
+                            });
                         },
                         move |bounds, _, window, _| {
                             let rect =

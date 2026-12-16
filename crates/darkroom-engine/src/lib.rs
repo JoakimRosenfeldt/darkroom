@@ -207,6 +207,14 @@ impl Backend {
         native::read_embedded_preview(&location)
     }
 
+    pub fn read_embedded_preview_with_flip_sync(
+        &self,
+        request: &Value,
+    ) -> Result<Option<native::EmbeddedPreview>, String> {
+        let location = self.resolve_asset_location(request)?;
+        native::read_embedded_preview_with_flip(&location)
+    }
+
     pub fn read_asset_bytes_sync(
         &self,
         request: &Value,

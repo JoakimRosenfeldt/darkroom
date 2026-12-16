@@ -31,7 +31,7 @@ const CLIPBOARD_GROUPS: &[(&str, &str)] = &[
 
 pub fn render_develop_view(
     app: &mut DarkroomApp,
-    _window: &mut Window,
+    window: &mut Window,
     cx: &mut Context<DarkroomApp>,
 ) -> Div {
     let (entry_id, ordered_ids) = match &app.route {
@@ -265,7 +265,7 @@ pub fn render_develop_view(
                                 }),
                         )
                         // GPU Develop Canvas
-                        .child(render_develop_canvas(app, cx))
+                        .child(render_develop_canvas(app, window, cx))
                         // 44px EntryMetadataBar + Clipboard Copy/Paste popovers
                         .child(render_develop_metadata_bar(app, &entry_id, cx))
                         .when_some(app.clipboard_popover, |el, pop| {
@@ -902,7 +902,7 @@ fn render_stack_members_bar(
 }
 
 fn render_filmstrip(
-    app: &DarkroomApp,
+    app: &mut DarkroomApp,
     active_id: &str,
     ordered_ids: &[String],
     cur_idx: usize,
@@ -911,6 +911,9 @@ fn render_filmstrip(
     let start = cur_idx.saturating_sub(12);
     let end = (cur_idx + 13).min(ordered_ids.len());
     let slice = &ordered_ids[start..end];
+    for id in slice {
+        app.ensure_thumbnail(id, 384, cx);
+    }
 
     div()
         .h(px(104.0))
@@ -961,7 +964,7 @@ fn render_filmstrip(
                 .gap(px(8.0))
                 .children(slice.iter().map(|id| {
                     let is_active = id == active_id;
-                    let thumb = app.thumbnail_for(id, 180);
+                    let thumb = app.thumbnail_for(id, 384);
                     let meta = app.entry_metadata.get(id);
                     let pick = meta.map_or("none", |m| m.pick.as_str());
                     let rating = meta.map_or(0, |m| m.rating);

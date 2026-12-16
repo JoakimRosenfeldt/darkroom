@@ -1,7 +1,10 @@
 use std::collections::{HashMap, VecDeque};
+use std::io::Cursor;
 use std::sync::{Arc, Mutex};
 
 use image::imageops::FilterType;
+use image::metadata::Orientation;
+use image::{ImageDecoder, ImageReader};
 use serde_json::{Value, json};
 
 use crate::v3::{
@@ -214,45 +217,53 @@ impl ImagePipeline {
                 bgra: Arc::new(res.pixels),
             }
         } else if is_raw {
-            // Fast path: embedded JPEG preview from NEF (zero full RAW demosaic for library grid!)
-            match backend.read_embedded_preview_sync(&req) {
-                Ok(jpeg_bytes) => decode_bytes_to_bgra_thumb(&jpeg_bytes, max_edge)?,
-                Err(_) => {
-                    // Fallback to LibRaw half-size preview if embedded JPEG missing
-                    let source = self.load_develop_source_sync(
-                        backend,
-                        catalog_id,
-                        session_id,
-                        asset_id,
-                        true,
-                        Some(max_edge.max(720)),
-                    )?;
-                    let default_doc = DevelopDocumentV3::default();
-                    let (out_w, out_h) = fit_dimensions(source.width, source.height, max_edge);
-                    let res = self.renderer.render(
-                        &format!("thumb-raw-{entry_id}"),
-                        &source,
-                        &default_doc,
-                        &crate::v3::renderer::RenderRequest {
-                            output_width: out_w,
-                            output_height: out_h,
-                            region: None,
-                            quality: RenderQuality::Preview,
-                            pixel_format: OutputPixelFormat::Bgra8,
-                            compute_histogram: false,
-                            sampled_histogram: true,
-                            want_tone_input: false,
-                            want_scene_headroom: false,
-                        },
-                        &HashMap::new(),
-                    )?;
-                    self.renderer
-                        .release_session(&format!("thumb-raw-{entry_id}"));
-                    BgraFrame {
-                        width: res.width,
-                        height: res.height,
-                        bgra: Arc::new(res.pixels),
-                    }
+            // Fast path: embedded JPEG preview from RAW (zero full RAW demosaic for library grid!)
+            let embedded = backend
+                .read_embedded_preview_with_flip_sync(&req)
+                .ok()
+                .flatten()
+                .filter(|preview| !preview.bytes.is_empty());
+            if let Some(preview) = embedded {
+                decode_bytes_to_bgra_thumb_oriented(
+                    &preview.bytes,
+                    max_edge,
+                    Some((preview.libraw_flip, preview.raw_width, preview.raw_height)),
+                )?
+            } else {
+                // Fallback to LibRaw half-size preview if embedded JPEG missing
+                let source = self.load_develop_source_sync(
+                    backend,
+                    catalog_id,
+                    session_id,
+                    asset_id,
+                    true,
+                    Some(max_edge.max(720)),
+                )?;
+                let default_doc = DevelopDocumentV3::default();
+                let (out_w, out_h) = fit_dimensions(source.width, source.height, max_edge);
+                let res = self.renderer.render(
+                    &format!("thumb-raw-{entry_id}"),
+                    &source,
+                    &default_doc,
+                    &crate::v3::renderer::RenderRequest {
+                        output_width: out_w,
+                        output_height: out_h,
+                        region: None,
+                        quality: RenderQuality::Preview,
+                        pixel_format: OutputPixelFormat::Bgra8,
+                        compute_histogram: false,
+                        sampled_histogram: true,
+                        want_tone_input: false,
+                        want_scene_headroom: false,
+                    },
+                    &HashMap::new(),
+                )?;
+                self.renderer
+                    .release_session(&format!("thumb-raw-{entry_id}"));
+                BgraFrame {
+                    width: res.width,
+                    height: res.height,
+                    bgra: Arc::new(res.pixels),
                 }
             }
         } else {
@@ -506,9 +517,51 @@ fn parse_native_decode_packet(
     })
 }
 
+pub fn libraw_flip_to_orientation(flip: i32) -> Orientation {
+    match flip & 7 {
+        1 => Orientation::FlipHorizontal,
+        2 => Orientation::FlipVertical,
+        3 => Orientation::Rotate180,
+        4 => Orientation::Rotate90FlipH,
+        5 => Orientation::Rotate270,
+        6 => Orientation::Rotate90,
+        7 => Orientation::Rotate270FlipH,
+        _ => Orientation::NoTransforms,
+    }
+}
+
 pub fn decode_bytes_to_bgra_thumb(bytes: &[u8], max_edge: u32) -> Result<BgraFrame, String> {
-    let mut img =
-        image::load_from_memory(bytes).map_err(|e| format!("Could not decode thumbnail: {e}"))?;
+    decode_bytes_to_bgra_thumb_oriented(bytes, max_edge, None)
+}
+
+pub fn decode_bytes_to_bgra_thumb_oriented(
+    bytes: &[u8],
+    max_edge: u32,
+    libraw_fallback: Option<(i32, u32, u32)>,
+) -> Result<BgraFrame, String> {
+    let reader = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|e| format!("Could not read thumbnail format: {e}"))?;
+    let mut decoder = reader
+        .into_decoder()
+        .map_err(|e| format!("Could not decode thumbnail: {e}"))?;
+    let exif_orient = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    let mut img = image::DynamicImage::from_decoder(decoder)
+        .map_err(|e| format!("Could not decode thumbnail pixels: {e}"))?;
+
+    if exif_orient != Orientation::NoTransforms {
+        img.apply_orientation(exif_orient);
+    } else if let Some((flip, raw_w, raw_h)) = libraw_fallback
+        && (flip & 7) != 0
+    {
+        let swaps_axes = (flip & 4) != 0;
+        let same_axis_as_sensor =
+            raw_w == 0 || raw_h == 0 || (img.width() >= img.height()) == (raw_w >= raw_h);
+        if !swaps_axes || same_axis_as_sensor {
+            img.apply_orientation(libraw_flip_to_orientation(flip));
+        }
+    }
+
     let (w, h) = (img.width(), img.height());
     let (tw, th) = fit_dimensions(w, h, max_edge);
     if tw != w || th != h {
@@ -529,4 +582,114 @@ pub fn decode_bytes_to_bgra_thumb(bytes: &[u8], max_edge: u32) -> Result<BgraFra
         height: rh,
         bgra: Arc::new(bgra),
     })
+}
+
+#[cfg(test)]
+mod orientation_tests {
+    use super::*;
+    use image::{DynamicImage, Rgb, RgbImage};
+
+    fn encode_jpeg_with_exif_orientation(width: u32, height: u32, orientation: u16) -> Vec<u8> {
+        let mut img = RgbImage::new(width, height);
+        for y in 0..height {
+            for x in 0..width {
+                img.put_pixel(x, y, Rgb([(x * 40) as u8, (y * 60) as u8, 128]));
+            }
+        }
+        let mut jpeg = Vec::new();
+        DynamicImage::ImageRgb8(img)
+            .write_to(&mut Cursor::new(&mut jpeg), image::ImageFormat::Jpeg)
+            .expect("encode jpeg");
+        // Insert a minimal APP1 Exif segment right after SOI (FF D8) with little-endian IFD0 Orientation tag (0x0112).
+        let mut tiff = Vec::new();
+        tiff.extend_from_slice(b"Exif\0\0");
+        tiff.extend_from_slice(b"II"); // little-endian
+        tiff.extend_from_slice(&42u16.to_le_bytes());
+        tiff.extend_from_slice(&8u32.to_le_bytes()); // offset to IFD0
+        tiff.extend_from_slice(&1u16.to_le_bytes()); // 1 IFD entry
+        tiff.extend_from_slice(&0x0112u16.to_le_bytes()); // Orientation tag
+        tiff.extend_from_slice(&3u16.to_le_bytes()); // SHORT
+        tiff.extend_from_slice(&1u32.to_le_bytes()); // count = 1
+        tiff.extend_from_slice(&orientation.to_le_bytes());
+        tiff.extend_from_slice(&0u16.to_le_bytes()); // padding
+        tiff.extend_from_slice(&0u32.to_le_bytes()); // next IFD = 0
+
+        let mut out = Vec::with_capacity(jpeg.len() + tiff.len() + 4);
+        out.extend_from_slice(&jpeg[..2]); // FF D8
+        out.extend_from_slice(&[0xFF, 0xE1]);
+        out.extend_from_slice(&((tiff.len() + 2) as u16).to_be_bytes());
+        out.extend_from_slice(&tiff);
+        out.extend_from_slice(&jpeg[2..]);
+        out
+    }
+
+    #[test]
+    fn thumbnail_decode_applies_exif_orientation() {
+        let jpeg_cw = encode_jpeg_with_exif_orientation(6, 4, 6); // 90 CW -> portrait 4x6
+        let frame_cw = decode_bytes_to_bgra_thumb(&jpeg_cw, 64).expect("decode cw");
+        assert_eq!((frame_cw.width, frame_cw.height), (4, 6));
+
+        let jpeg_ccw = encode_jpeg_with_exif_orientation(6, 4, 8); // 270 CW -> portrait 4x6
+        let frame_ccw = decode_bytes_to_bgra_thumb(&jpeg_ccw, 64).expect("decode ccw");
+        assert_eq!((frame_ccw.width, frame_ccw.height), (4, 6));
+    }
+
+    #[test]
+    fn libraw_flip_mapping_matches_libraw_decode_formula_for_all_flips() {
+        let w = 4usize;
+        let h = 3usize;
+        let mut src = RgbImage::new(w as u32, h as u32);
+        for y in 0..h {
+            for x in 0..w {
+                src.put_pixel(x as u32, y as u32, Rgb([(x * 50) as u8, (y * 70) as u8, 200]));
+            }
+        }
+        for flip in 0..=7i32 {
+            let mut img = DynamicImage::ImageRgb8(src.clone());
+            img.apply_orientation(libraw_flip_to_orientation(flip));
+            let got = img.to_rgb8();
+            let (out_w, out_h) = if (flip & 4) != 0 { (h, w) } else { (w, h) };
+            assert_eq!((got.width() as usize, got.height() as usize), (out_w, out_h));
+            for y in 0..out_h {
+                for x in 0..out_w {
+                    let (mut r, mut c) = if (flip & 4) != 0 { (x, y) } else { (y, x) };
+                    if (flip & 2) != 0 {
+                        r = h - 1 - r;
+                    }
+                    if (flip & 1) != 0 {
+                        c = w - 1 - c;
+                    }
+                    assert_eq!(
+                        got.get_pixel(x as u32, y as u32),
+                        src.get_pixel(c as u32, r as u32),
+                        "mismatch for flip={flip} at ({x},{y})"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn embedded_preview_uses_libraw_flip_only_when_not_already_rotated() {
+        let mut plain_jpeg = Vec::new();
+        DynamicImage::ImageRgb8(RgbImage::new(6, 4))
+            .write_to(&mut Cursor::new(&mut plain_jpeg), image::ImageFormat::Jpeg)
+            .expect("encode plain");
+        // Sensor landscape 6000x4000, embedded JPEG still landscape 6x4, flip=6 -> rotate to 4x6
+        let rotated = decode_bytes_to_bgra_thumb_oriented(&plain_jpeg, 64, Some((6, 6000, 4000)))
+            .expect("decode fallback flip");
+        assert_eq!((rotated.width, rotated.height), (4, 6));
+
+        // If embedded JPEG is already portrait 4x6 while sensor is 6000x4000, do NOT double-rotate!
+        let mut already_portrait = Vec::new();
+        DynamicImage::ImageRgb8(RgbImage::new(4, 6))
+            .write_to(
+                &mut Cursor::new(&mut already_portrait),
+                image::ImageFormat::Jpeg,
+            )
+            .expect("encode portrait");
+        let kept = decode_bytes_to_bgra_thumb_oriented(&already_portrait, 64, Some((6, 6000, 4000)))
+            .expect("decode already portrait");
+        assert_eq!((kept.width, kept.height), (4, 6));
+    }
 }

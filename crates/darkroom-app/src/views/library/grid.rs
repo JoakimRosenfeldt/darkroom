@@ -1,27 +1,10 @@
-use chrono::{TimeZone, Utc};
-use darkroom_engine::library_query::entry_capture_time;
 use gpui::{
     Context, Div, ImageSource, IntoElement, MouseButton, MouseDownEvent, ObjectFit, Window, div,
-    img, prelude::*, px, uniform_list,
+    img, list, prelude::*, px,
 };
 
-use crate::state::app_state::{ContextMenuState, DarkroomApp};
+use crate::state::app_state::{ContextMenuState, DarkroomApp, quantized_thumb_edge};
 use crate::ui::theme::Theme;
-
-fn format_date_header(ts_ms: Option<u64>) -> String {
-    let Some(ms) = ts_ms else {
-        return "Undated".into();
-    };
-    let secs = if ms > 10_000_000_000 {
-        (ms / 1000) as i64
-    } else {
-        ms as i64
-    };
-    Utc.timestamp_opt(secs, 0)
-        .single()
-        .map(|dt| dt.format("%d %b %Y").to_string().to_uppercase())
-        .unwrap_or_else(|| "Undated".into())
-}
 
 fn format_short_badge(ext: &str, is_raw: bool) -> &'static str {
     if is_raw {
@@ -37,19 +20,12 @@ fn format_short_badge(ext: &str, is_raw: bool) -> &'static str {
     }
 }
 
-struct DynamicSection {
-    header: String,
-    frame_count: usize,
-    rows: Vec<Vec<(String, f32)>>,
-}
-
-/// Photo Grid matching Tauri `DynamicPhotoGrid` + `PhotoGrid` + `PhotoTile`:
+/// Fully virtualized Photo Grid using GPUI's variable-height `list(ListState, ...)`:
 /// - Dynamic Rows (`view_mode == "dynamic"`): date + folder grouped justified rows with
-///   `"DD MMM YYYY · Folder — N frames"` section headers and `20px` section spacing.
-/// - Square Contact Sheet (`view_mode == "grid"`): virtualized `uniform_list` of `ObjectFit::Cover`
-///   square tiles with `18px` monospace filename + right-aligned accent-blue star captions.
-/// - Automatically switches to virtualized `uniform_list` for huge > 1,200-photo views so
-///   scrolling stays 60–120fps even at 10,000+ photos.
+///   `"DD MMM YYYY · Folder"` + hairline + `"N frames"` section headers, true portrait/landscape
+///   aspect ratios, and `640px` overdraw virtualization (only ~6–10 viewport rows are ever built).
+/// - Square Contact Sheet (`view_mode == "grid"`): virtualized square tiles with `ObjectFit::Cover`
+///   and `18px` monospace filename + right-aligned accent-blue star captions.
 pub fn render_photo_grid(
     app: &mut DarkroomApp,
     window: &mut Window,
@@ -58,284 +34,105 @@ pub fn render_photo_grid(
     let win_w: f32 = window.viewport_size().width.into();
     let avail_w = (win_w - 64.0 - 248.0 - 32.0).max(320.0);
     let thumb_size = app.view_settings.thumb_size.clamp(120, 320) as f32;
-    let is_dynamic = app.view_settings.view_mode == "dynamic";
-    let gap = if is_dynamic { 8.0 } else { 12.0 };
-    let cols = ((avail_w + gap) / (thumb_size + gap)).floor().max(1.0) as usize;
-    app.last_grid_columns = cols;
+    let thumb_edge = quantized_thumb_edge(thumb_size);
 
-    let visible = app.query_result.visible_entry_ids.clone();
-    let thumb_edge = ((thumb_size * 2.0) as u32).max(360);
+    // Cached layout rebuild: O(1) no-op on scroll, hover, selection, or unchanged aspect ratios
+    app.ensure_grid_layout(avail_w);
 
-    // For Dynamic mode with <= 1,200 visible frames, render grouped date/folder sections
-    // with exact justified row heights (matches DynamicPhotoGrid.tsx 1:1).
-    if is_dynamic && visible.len() <= 1200 {
-        let mut sections: Vec<DynamicSection> = Vec::new();
-        let mut current_key = String::new();
-        let mut current_ids: Vec<String> = Vec::new();
-        let mut current_header = String::new();
+    if app.grid_rows.is_empty() {
+        return div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .p(px(16.0))
+            .text_size(px(12.0))
+            .text_color(Theme::text_dim())
+            .child("No photos match the current filters");
+    }
 
-        let pack_section = |ids: &[String], app: &DarkroomApp| -> Vec<Vec<(String, f32)>> {
-            let mut rows = Vec::new();
-            let mut cur: Vec<(String, f32)> = Vec::new();
-            let mut sum_aspect = 0.0f32;
-            for id in ids {
-                let aspect = app
-                    .pipeline
-                    .cached_aspect_ratio(id)
-                    .or_else(|| {
-                        app.entry_by_id(id).and_then(|e| match (e.width, e.height) {
-                            (Some(w), Some(h)) if w > 0 && h > 0 => Some(w as f32 / h as f32),
-                            _ => None,
-                        })
-                    })
-                    .unwrap_or(1.5)
-                    .clamp(0.55, 2.5);
-                let next_sum = sum_aspect + aspect;
-                let gaps_w = (cur.len() as f32) * gap;
-                if !cur.is_empty() && next_sum * thumb_size + gaps_w > avail_w * 1.08 {
-                    rows.push(std::mem::take(&mut cur));
-                    sum_aspect = aspect;
-                    cur.push((id.clone(), aspect));
-                } else {
-                    sum_aspect = next_sum;
-                    cur.push((id.clone(), aspect));
-                }
-            }
-            if !cur.is_empty() {
-                rows.push(cur);
-            }
-            rows
-        };
-
-        for id in &visible {
-            let entry = app.entry_by_id(id);
-            let date_str = entry
-                .map(|e| format_date_header(entry_capture_time(e, &app.workspace)))
-                .unwrap_or_else(|| "UNDATED".into());
-            let folder_str = entry
-                .map(|e| {
-                    let f = e.parent_folder();
-                    if f.is_empty() {
-                        app.folder_name.as_deref().unwrap_or("Root")
-                    } else {
-                        f.rsplit('/').next().unwrap_or(f)
-                    }
-                })
-                .unwrap_or("Root");
-            let key = format!("{date_str}|{folder_str}");
-            if key != current_key && !current_ids.is_empty() {
-                let rows = pack_section(&current_ids, app);
-                sections.push(DynamicSection {
-                    header: current_header.clone(),
-                    frame_count: current_ids.len(),
-                    rows,
-                });
-                current_ids.clear();
-            }
-            if current_ids.is_empty() {
-                current_key = key;
-                current_header = format!("{date_str} · {folder_str}");
-            }
-            current_ids.push(id.clone());
-        }
-        if !current_ids.is_empty() {
-            let rows = pack_section(&current_ids, app);
-            sections.push(DynamicSection {
-                header: current_header,
-                frame_count: current_ids.len(),
-                rows,
-            });
-        }
-
-        // Kick thumbnail generation for visible frames
-        for id in visible.iter().take(120) {
-            app.ensure_thumbnail(id, thumb_edge, cx);
-        }
-
-        let rendered_sections: Vec<gpui::AnyElement> = sections
-            .into_iter()
-            .map(|sec| {
-                let frame_label = if sec.frame_count == 1 {
-                    "1 frame".to_owned()
-                } else {
-                    format!("{} frames", sec.frame_count)
+    let entity = cx.entity().clone();
+    div().size_full().child(
+        list(app.grid_list_state.clone(), move |row_ix, _window, cx| {
+            entity.update(cx, |this, cx| {
+                let Some(row) = this.grid_rows.get(row_ix).cloned() else {
+                    return div().into_any_element();
                 };
-                let row_count = sec.rows.len();
-                let rendered_rows: Vec<gpui::AnyElement> = sec
-                    .rows
-                    .into_iter()
-                    .enumerate()
-                    .map(|(ri, row_items)| {
-                        let is_last = ri + 1 == row_count;
-                        let aspect_sum: f32 = row_items.iter().map(|(_, a)| *a).sum();
-                        let gaps_w = (row_items.len().saturating_sub(1) as f32) * gap;
-                        let row_h = if is_last && aspect_sum * thumb_size + gaps_w < avail_w * 0.72
-                        {
-                            thumb_size
-                        } else {
-                            ((avail_w - gaps_w) / aspect_sum.max(0.5))
-                                .clamp(thumb_size * 0.72, thumb_size * 1.18)
-                        };
-                        let tiles: Vec<gpui::AnyElement> = row_items
-                            .iter()
-                            .map(|(eid, aspect)| {
-                                app.ensure_thumbnail(eid, thumb_edge, cx);
-                                let tile_w = (row_h * *aspect).max(80.0);
-                                render_photo_tile(app, eid, tile_w, row_h, thumb_edge, false, cx)
-                                    .into_any_element()
-                            })
-                            .collect();
-                        div()
-                            .w_full()
-                            .flex()
-                            .items_start()
-                            .gap(px(gap))
-                            .children(tiles)
-                            .into_any_element()
+                for (eid, _) in &row.items {
+                    this.ensure_thumbnail(eid, thumb_edge, cx);
+                }
+
+                let tiles: Vec<gpui::AnyElement> = row
+                    .items
+                    .iter()
+                    .map(|(eid, tile_w)| {
+                        render_photo_tile(
+                            this,
+                            eid,
+                            *tile_w,
+                            row.row_height,
+                            thumb_edge,
+                            row.is_square_sheet,
+                            cx,
+                        )
+                        .into_any_element()
                     })
                     .collect();
 
-                div()
+                let row_el = div()
                     .w_full()
+                    .pb(px(row.gap))
                     .flex()
-                    .flex_col()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .flex()
-                            .items_baseline()
-                            .gap(px(8.0))
-                            .pt(px(4.0))
-                            .child(
-                                div()
-                                    .text_size(px(11.0))
-                                    .font_weight(gpui::FontWeight::MEDIUM)
-                                    .text_color(Theme::text_muted())
-                                    .child(sec.header),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(10.5))
-                                    .font_family(Theme::mono_font())
-                                    .text_color(Theme::text_faint())
-                                    .child(format!("— {frame_label}")),
-                            ),
-                    )
-                    .children(rendered_rows)
-                    .into_any_element()
-            })
-            .collect();
+                    .items_start()
+                    .gap(px(row.gap))
+                    .children(tiles);
 
-        return div().size_full().child(
-            div()
-                .id("library-dynamic-scroll")
-                .size_full()
-                .overflow_y_scroll()
-                .p(px(16.0))
-                .flex()
-                .flex_col()
-                .gap(px(20.0))
-                .children(rendered_sections),
-        );
-    }
-
-    // Virtualized uniform_list for Square Contact Sheet & large (>1,200 photo) Dynamic grids
-    let mut rows: Vec<Vec<(String, f32)>> = Vec::new();
-    if is_dynamic {
-        let mut current: Vec<(String, f32)> = Vec::new();
-        let mut row_aspect_sum = 0.0f32;
-        for id in &visible {
-            let aspect = app
-                .pipeline
-                .cached_aspect_ratio(id)
-                .or_else(|| {
-                    app.entry_by_id(id).and_then(|e| match (e.width, e.height) {
-                        (Some(w), Some(h)) if w > 0 && h > 0 => Some(w as f32 / h as f32),
-                        _ => None,
-                    })
-                })
-                .unwrap_or(1.5)
-                .clamp(0.55, 2.5);
-            let next_sum = row_aspect_sum + aspect;
-            let gaps_w = (current.len() as f32) * gap;
-            if !current.is_empty() && next_sum * thumb_size + gaps_w > avail_w * 1.12 {
-                rows.push(std::mem::take(&mut current));
-                row_aspect_sum = aspect;
-                current.push((id.clone(), aspect));
-            } else {
-                row_aspect_sum = next_sum;
-                current.push((id.clone(), aspect));
-            }
-        }
-        if !current.is_empty() {
-            rows.push(current);
-        }
-    } else {
-        for chunk in visible.chunks(cols) {
-            rows.push(chunk.iter().map(|id| (id.clone(), 1.0)).collect());
-        }
-    }
-
-    let row_count = rows.len();
-
-    div().size_full().p(px(14.0)).child(
-        uniform_list(
-            "library-photo-grid",
-            row_count,
-            cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
-                let mut rendered_rows = Vec::with_capacity(range.len());
-                for row_idx in range {
-                    let Some(row_items) = rows.get(row_idx) else {
-                        continue;
-                    };
-                    for (eid, _) in row_items {
-                        this.ensure_thumbnail(eid, thumb_edge, cx);
-                    }
-                    let row_aspect_total: f32 = row_items.iter().map(|(_, a)| *a).sum();
-                    let gaps_w = ((row_items.len().saturating_sub(1)) as f32) * gap;
-                    let row_h = if is_dynamic {
-                        ((avail_w - gaps_w) / row_aspect_total.max(0.5))
-                            .clamp(thumb_size * 0.72, thumb_size * 1.15)
+                if let Some((header, frame_count)) = row.section_header {
+                    let frame_label = if frame_count == 1 {
+                        "1 frame".to_owned()
                     } else {
-                        thumb_size
+                        format!("{frame_count} frames")
                     };
-
-                    let tiles: Vec<gpui::AnyElement> = row_items
-                        .iter()
-                        .map(|(eid, aspect)| {
-                            let tile_w = if is_dynamic {
-                                (row_h * *aspect).max(80.0)
-                            } else {
-                                ((avail_w - (cols.saturating_sub(1) as f32) * gap) / cols as f32)
-                                    .max(100.0)
-                            };
-                            render_photo_tile(
-                                this,
-                                eid,
-                                tile_w,
-                                row_h,
-                                thumb_edge,
-                                !is_dynamic,
-                                cx,
-                            )
-                            .into_any_element()
-                        })
-                        .collect();
-
-                    rendered_rows.push(
-                        div()
-                            .w_full()
-                            .pb(px(gap))
-                            .flex()
-                            .items_start()
-                            .gap(px(gap))
-                            .children(tiles),
-                    );
+                    div()
+                        .w_full()
+                        .pt(px(if row.is_section_gap { 14.0 } else { 2.0 }))
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .gap(px(10.0))
+                                .child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .text_color(Theme::text_muted())
+                                        .flex_shrink_0()
+                                        .child(header),
+                                )
+                                .child(div().flex_1().h(px(1.0)).bg(Theme::panel_raised()))
+                                .child(
+                                    div()
+                                        .text_size(px(10.5))
+                                        .font_family(Theme::mono_font())
+                                        .text_color(Theme::text_faint())
+                                        .flex_shrink_0()
+                                        .child(frame_label),
+                                ),
+                        )
+                        .child(row_el)
+                        .into_any_element()
+                } else {
+                    row_el.into_any_element()
                 }
-                rendered_rows
-            }),
-        )
-        .size_full(),
+            })
+        })
+        .size_full()
+        .px(px(16.0))
+        .py(px(14.0)),
     )
 }
 

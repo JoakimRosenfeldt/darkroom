@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex};
+use std::sync::{Mutex, OnceLock};
 
 use darkroom_engine::v3::curves::sample_curve;
 use darkroom_engine::v3::document::CurvePoint;
@@ -12,6 +12,17 @@ use crate::ui::theme::Theme;
 use crate::ui::widgets::ghost_button;
 
 const CURVE_PAD: f32 = 8.0;
+
+#[derive(Default)]
+struct CurveDragState {
+    bounds: Option<Bounds<Pixels>>,
+    active_idx: Option<usize>,
+}
+
+fn curve_state() -> &'static Mutex<CurveDragState> {
+    static STATE: OnceLock<Mutex<CurveDragState>> = OnceLock::new();
+    STATE.get_or_init(|| Mutex::new(CurveDragState::default()))
+}
 
 fn channel_points(app: &DarkroomApp, ch: CurveChannel) -> &[CurvePoint] {
     match ch {
@@ -46,16 +57,6 @@ pub fn render_tone_curve_editor(app: &DarkroomApp, cx: &mut Context<DarkroomApp>
     let can_delete_selected =
         selected_pt.is_some_and(|i| i > 0 && i + 1 < pts.len());
 
-    let bounds_cell: Arc<Mutex<Option<Bounds<Pixels>>>> = Arc::new(Mutex::new(None));
-    let active_idx: Arc<Mutex<Option<usize>>> = Arc::new(Mutex::new(None));
-
-    let b_paint = bounds_cell.clone();
-    let b_down = bounds_cell.clone();
-    let b_move = bounds_cell.clone();
-    let b_up = bounds_cell.clone();
-    let idx_down = active_idx.clone();
-    let idx_move = active_idx.clone();
-    let idx_up = active_idx.clone();
     let pts_paint = pts.clone();
 
     div()
@@ -184,7 +185,7 @@ pub fn render_tone_curve_editor(app: &DarkroomApp, cx: &mut Context<DarkroomApp>
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, ev: &MouseDownEvent, _window, cx| {
-                        let Some(bounds) = *b_down.lock().unwrap() else {
+                        let Some(bounds) = curve_state().lock().ok().and_then(|s| s.bounds) else {
                             return;
                         };
                         let (nx, ny) = point_in_curve(ev.position, bounds);
@@ -210,11 +211,15 @@ pub fn render_tone_curve_editor(app: &DarkroomApp, cx: &mut Context<DarkroomApp>
                                     },
                                     cx,
                                 );
-                                *idx_down.lock().unwrap() = None;
+                                if let Ok(mut s) = curve_state().lock() {
+                                    s.active_idx = None;
+                                }
                                 return;
                             }
                             this.develop.selected_curve_point = Some(i);
-                            *idx_down.lock().unwrap() = Some(i);
+                            if let Ok(mut s) = curve_state().lock() {
+                                s.active_idx = Some(i);
+                            }
                             cx.notify();
                         } else if pts.len() < 16 {
                             let mut insert_at = pts.len();
@@ -226,6 +231,9 @@ pub fn render_tone_curve_editor(app: &DarkroomApp, cx: &mut Context<DarkroomApp>
                             }
                             let new_pt = CurvePoint { x: nx, y: ny };
                             this.develop.selected_curve_point = Some(insert_at);
+                            if let Ok(mut s) = curve_state().lock() {
+                                s.active_idx = Some(insert_at);
+                            }
                             this.update_develop_doc(
                                 false,
                                 |doc| {
@@ -239,20 +247,22 @@ pub fn render_tone_curve_editor(app: &DarkroomApp, cx: &mut Context<DarkroomApp>
                                 },
                                 cx,
                             );
-                            *idx_down.lock().unwrap() = Some(insert_at);
                         }
                     }),
                 )
                 .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _window, cx| {
-                    let Some(idx) = *idx_move.lock().unwrap() else {
-                        return;
-                    };
-                    if !ev.dragging() {
-                        *idx_move.lock().unwrap() = None;
-                        return;
-                    }
-                    let Some(bounds) = *b_move.lock().unwrap() else {
-                        return;
+                    let (idx, bounds) = {
+                        let Ok(mut s) = curve_state().lock() else {
+                            return;
+                        };
+                        if !ev.dragging() {
+                            s.active_idx = None;
+                            return;
+                        }
+                        let (Some(idx), Some(bounds)) = (s.active_idx, s.bounds) else {
+                            return;
+                        };
+                        (idx, bounds)
                     };
                     let (nx, ny) = point_in_curve(ev.position, bounds);
                     this.update_develop_doc(
@@ -286,11 +296,14 @@ pub fn render_tone_curve_editor(app: &DarkroomApp, cx: &mut Context<DarkroomApp>
                 .on_mouse_up(
                     MouseButton::Left,
                     cx.listener(move |this, ev: &MouseUpEvent, _window, cx| {
-                        let Some(idx) = idx_up.lock().unwrap().take() else {
-                            return;
-                        };
-                        let Some(bounds) = *b_up.lock().unwrap() else {
-                            return;
+                        let (idx, bounds) = {
+                            let Ok(mut s) = curve_state().lock() else {
+                                return;
+                            };
+                            let (Some(idx), Some(bounds)) = (s.active_idx.take(), s.bounds) else {
+                                return;
+                            };
+                            (idx, bounds)
                         };
                         let (nx, ny) = point_in_curve(ev.position, bounds);
                         this.update_develop_doc(
@@ -322,10 +335,25 @@ pub fn render_tone_curve_editor(app: &DarkroomApp, cx: &mut Context<DarkroomApp>
                         );
                     }),
                 )
+                .on_mouse_up_out(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        let had = curve_state()
+                            .lock()
+                            .ok()
+                            .and_then(|mut s| s.active_idx.take())
+                            .is_some();
+                        if had {
+                            this.update_develop_doc(true, |_| {}, cx);
+                        }
+                    }),
+                )
                 .child(
                     canvas(
                         move |bounds, _window, _cx| {
-                            *b_paint.lock().unwrap() = Some(bounds);
+                            if let Ok(mut s) = curve_state().lock() {
+                                s.bounds = Some(bounds);
+                            }
                         },
                         move |bounds, _, window, _cx| {
                             let ox: f32 = f32::from(bounds.origin.x) + CURVE_PAD;

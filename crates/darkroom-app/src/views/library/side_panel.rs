@@ -1,6 +1,4 @@
-use darkroom_engine::library_query::{
-    CatalogView, CollectionNode, FolderNode, KeywordNode, count_smart_rule_matches,
-};
+use darkroom_engine::library_query::{CatalogView, CollectionNode, FolderNode, KeywordNode};
 use gpui::{Context, Div, IntoElement, MouseButton, div, prelude::*, px};
 
 use crate::state::app_state::DarkroomApp;
@@ -231,15 +229,7 @@ fn render_collection_tree(
         let menu_open = app.collection_menu_id.as_deref() == Some(cid.as_str());
 
         let count = if is_smart {
-            col.rule.as_ref().map(|r| {
-                count_smart_rule_matches(
-                    r,
-                    &app.entries,
-                    &app.entry_metadata,
-                    &app.archived_ids,
-                    &app.workspace,
-                )
-            })
+            app.smart_album_counts.get(&cid).copied()
         } else if is_album {
             Some(col.entry_ids.len())
         } else {
@@ -571,12 +561,7 @@ fn render_keyword_tree(
     let mut out = Vec::new();
     for kw in nodes {
         let kid = kw.id.clone();
-        let assigned_count = app
-            .workspace
-            .entry_keyword_ids
-            .values()
-            .filter(|list| list.contains(&kid))
-            .count();
+        let assigned_count = app.keyword_counts.get(&kid).copied().unwrap_or(0);
         let assigned_all = !app.selected_entry_ids.is_empty()
             && app.selected_entry_ids.iter().all(|eid| {
                 app.workspace
@@ -763,14 +748,7 @@ fn render_keyword_tree(
 }
 
 pub fn render_side_panel(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) -> Div {
-    let total_active = app
-        .entries
-        .iter()
-        .filter(|e| {
-            !app.archived_ids.contains(&e.id)
-                && !app.workspace.excluded_entry_ids.contains(&e.id)
-        })
-        .count();
+    let total_active = app.active_entry_count;
     let quick_count = app.workspace.quick_entry_ids.len();
     let dup_group_count = app.duplicate_groups.len();
     let archive_count = app.archived_ids.len();

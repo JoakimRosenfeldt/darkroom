@@ -24,7 +24,7 @@ pub use ai_models::verified_model_path;
 pub use assets::read_asset_bytes;
 pub(crate) use assets::resolve_asset as resolve_asset_path;
 pub(crate) use assets::sidecar_path_for;
-pub use embedded_preview::read_embedded_preview;
+pub use embedded_preview::{EmbeddedPreview, read_embedded_preview, read_embedded_preview_with_flip};
 pub use export::encode_export_raw;
 pub use libraw_decode::{LibRawDecodeOptions, decode_libraw, raw_dimensions};
 pub use libraw_profile::verify_libraw_profile;
