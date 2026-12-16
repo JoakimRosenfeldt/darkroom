@@ -1,169 +1,86 @@
 # Darkroom
 
-A desktop photo library inspired by Lightroom. Darkroom reads photos directly from local folders on your machine — nothing is uploaded or copied to a server.
+A native, GPU-accelerated desktop photo library and non-destructive RAW/JPEG editor inspired by Lightroom. Darkroom reads photos directly from local folders on your machine — nothing is uploaded or copied to a server.
 
-Darkroom uses a Rust backend with Tauri 2, React, and Vite. Catalogs, file operations, metadata, history, exports, and background jobs run in Rust. The interface uses the operating system’s webview.
+Darkroom is built 100% in Rust using **[GPUI](https://www.gpui.rs/)** (`gpui-ce` + `wgpu`) for native GPU-rendered UI and Vulkan/Metal/DirectX 12 photo processing, with zero webview, Node.js, or IPC overhead.
 
 ## Features
 
-- **Native folder import** — pick a directory and browse supported images in place
-- **No uploads** — files are read on demand from disk
-- **Persistent library** — your last folder is remembered across app restarts
-- **RAW support (NEF)** — Nikon NEF files decode via [libraw-wasm](https://github.com/ybouane/LibRaw-Wasm), with the native Nikon SDK as a macOS fallback
-- **Standard images** — JPEG, PNG, and WebP via native browser decoding
-- **Virtualized grid** — handles large libraries without rendering every tile at once
-- **Edited previews** — Library, filmstrip, and Compare render saved edits, with separate cache entries for each virtual copy and preview size
-- **Photo editing** — crop, white balance, tone, masks, detail, presets, and persistent undo history
-- **Actual-size viewing** — full-resolution 100% detail in Develop and linked Compare, including Retina displays
-- **JPEG, PNG, WebP, AVIF, and TIFF export** — quality and size controls, embedded sRGB color information, metadata and GPS choices, collision handling, and cancellation
+- **Native folder import** — link local photo folders in place; originals remain untouched on disk
+- **Persistent SQLite v3 catalogs** — multiple catalogs, roots, relinking, backups, package export/import, and recovery journals
+- **RAW & standard formats** — native LibRaw NEF decoding (plus optional macOS Nikon SDK helper) alongside native JPEG, PNG, WebP, AVIF, and TIFF decoding
+- **Virtualized Library** — smooth `uniform_list` Dynamic (justified aspect-ratio) and Square Contact Sheet grids, instant NFKD diacritic-stripped search, smart albums, collections, keywords, stacks, curation (flags, 0–5 star ratings, 5 color labels), and exact SHA-256 duplicate review
+- **Full Develop v3 GPU pipeline** — White Balance (presets, sliders, eyedropper), Auto Tone, Basic Tone, Presence (Texture/Clarity/Dehaze), interactive RGB/Channel Tone Curves, Point Color, 8-band HSL Color Mixer, 3-way Color Grading, Detail (Sharpening, Noise Reduction, Denoise), Optics & Crop/Perspective geometry, non-destructive Local Masks (Linear/Radial/Brush/Luminance/Color Range + offline ONNX Subject & Sky AI masking), Cleanup (Heal/Clone/Red-Eye), Vignette & Grain, Presets, Persistent History, Snapshots, Virtual Copies, and XMP sidecars
+- **Actual-size 1:1 viewing & Split Compare** — on-demand 384px full-resolution GPU detail tiles in Develop and linked/independent Select vs. Candidate Compare
+- **Native multi-format export** — JPEG, PNG, WebP, AVIF, and TIFF with embedded sRGB ICC profiles, EXIF/IPTC/XMP metadata & GPS controls, resizing, collision policies, progress, cancellation, and Show in Folder
 
-## Getting started
+## Getting Started
 
-Install Node.js 24, stable Rust, and a C/C++ toolchain with libclang. Linux also needs GTK 3 and WebKitGTK 4.1 development libraries. See [Tauri’s platform prerequisites](https://v2.tauri.app/start/prerequisites/).
+Install stable Rust (1.95+) and a C/C++ toolchain with `libclang`.
 
-On Ubuntu 24.04:
+On Ubuntu 24.04 / Debian:
 
 ```bash
-sudo apt install build-essential libclang-dev libwebkit2gtk-4.1-dev libgtk-3-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev patchelf
-npm ci
-npm run desktop:dev
+sudo apt install build-essential libclang-dev libxkbcommon-dev libxkbcommon-x11-dev \
+  libwayland-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+  libfontconfig1-dev libvulkan-dev
+cargo run --release
 ```
 
-On macOS, install Xcode Command Line Tools. On Windows, install Visual Studio C++ Build Tools, LLVM, and WebView2. Set `LIBCLANG_PATH` if LLVM is outside the default installation path.
+On macOS, install Xcode Command Line Tools (`xcode-select --install`), then run `cargo run --release`.
+On Windows, install Visual Studio C++ Build Tools and LLVM (set `LIBCLANG_PATH` if outside default locations), then run `cargo run --release`.
 
-`desktop:dev` starts Vite on port 3000 and opens the desktop app. Click **Import folder**, create a catalog, and select a photo folder. `npm run dev` serves only the renderer; native access requires the desktop app.
-
-### Production build
+To launch immediately with the 7 bundled demo photos in an isolated data directory:
 
 ```bash
-npm run build
-npm start
+DARKROOM_USER_DATA=/tmp/darkroom-demo DARKROOM_AUTO_DEMO=1 cargo run --release
 ```
 
-`build` checks TypeScript, writes the renderer to `out/`, and builds the release Rust executable. This unbundled executable does not include the private Nikon runtime on macOS; use `npm run dist` for the complete packaged app when editing NEFs that require the Nikon SDK. `npm run typecheck`, `npm run lint`, and `npm run check:rust` run focused checks.
+### Existing Libraries
 
-### Packaged app
+Darkroom preserves full compatibility with the existing `darkroom` user data directory (`~/.config/darkroom` on Linux, `~/Library/Application Support/darkroom` on macOS, `%APPDATA%\darkroom` on Windows), SQLite v3 catalogs, XMP sidecars, presets, defaults, camera profiles, and Develop history. Set `DARKROOM_USER_DATA` to isolate development or benchmark profiles.
+
+## Testing & Benchmarks
 
 ```bash
-npm run dist
+# Run all unit tests and end-to-end catalog / GPU / CPU / export integration tests
+cargo test --workspace
+
+# Run the release engine benchmark (1,000-photo import, queries, GPU Fit/Detail/Export)
+cargo run --release -p darkroom-engine --example bench_gpui
 ```
 
-Build on the target operating system. Installers are written to `src-tauri/target/release/bundle/`. Tauri uses WebKit on macOS/Linux and WebView2 on Windows; Electron and Node.js are not part of the shipped application.
+### Measured Performance (Linux Ryzen 9 5900X + RTX 3080 Vulkan)
 
-Repeated builds reuse unchanged Rust artifacts. The renderer still runs type checking and Vite, but preserves identical output files and timestamps; temporary Nikon bundle paths are applied only after compilation. Release builds use incremental compilation and 16 codegen units for the application crate, retaining optimization level 3 and thin LTO; dependency settings stay unchanged. This speeds up small code changes after the first build. Larger changes, dependency or toolchain updates, and an empty cache still take longer. [Build measurements](docs/performance/README.md#packaging-builds) include the measured improvement and its limits.
+| Workload | Rust/Tauri Baseline | **GPUI Native** | Speedup / Reduction |
+| --- | ---: | ---: | ---: |
+| Cold launch to first frame | 1,273 ms | **188.5 ms** | **6.75× faster** |
+| Idle PSS memory | 288.5 MiB | **93.5 MiB** | **3.09× lower (-67.6%)** |
+| 1,000-photo live import to visible | 536.0 ms | **416.9 ms** | **22.2% faster** |
+| 1,000-photo Library PSS (10s) | 714.1 MiB | **180.2 MiB** | **3.96× lower (-74.8%)** |
+| Full 1,000-photo snapshot query | 36.0 ms | **15.86 ms** | **2.27× faster** |
+| Develop v3 Fit edit 1224×816 GPU | 60–69 ms | **0.83 ms** | **72×–83× faster** |
+| Zoomed 1:1 384px detail tile GPU | 82–85 ms | **0.40 ms** | **205× faster** |
+| 1-megapixel GPU export render | 27.0–32.6 ms | **0.79 ms** | **34×–41× faster** |
 
-For local macOS use, `npm run dist -- --bundles app` builds `Darkroom.app` without spending time creating a DMG. For frequent code changes, `npm run desktop:dev` uses incremental debug compilation and Vite live updates. A packaged debug app is also available with `npm run dist -- --debug --bundles app`, under `src-tauri/target/debug/bundle/macos/`; it is intended for local testing and does not have release optimization.
-
-The packaging command accepts Tauri's target, feature, configuration, signing, and bundle options. Raw Cargo arguments after `--` are limited to locking, offline operation, quiet output, timings, and job counts; artifact or profile selectors are rejected to prevent packaging a stale executable. Use Tauri's `--debug`, `--target`, and `--features` options for build selection.
-
-The macOS package includes the private Nikon runtime from `~/.darkroom-sdk/nikon-nef`. Set `DARKROOM_NEF_SDK_ROOT` to use another location. Packaging validates the required files, signs the staged helper and frameworks, preserves framework symlinks when copying the runtime, and records the helper checksum. Missing runtime files stop packaging. `APPLE_SIGNING_IDENTITY` selects the signing identity; Tauri’s usual signing and notarization variables apply to the app.
-
-Local ad-hoc signing clears hardened-runtime flags on the Nikon helper so it can load its ad-hoc libraries. Developer ID signing retains hardened runtime and timestamping. Packaging checks helper startup before building the app and reports errors immediately. Older helpers that reject `--probe` with exactly `invalid arguments` can still be packaged when stdout is empty or contains only the known `enum_string.csv` / `uuid_string.csv` lookup warnings at the expected SDK resource path. Those warnings remain visible; capability diagnostics remain unverified, and decoded image output is validated separately.
-
-The Nikon helper also needs `prm.bin` under `Contents/Resources/Contents/Resources`; the packaging script preserves that layout and provides the same relative resource path during its startup check. Failed checks report stdout, stderr, and process exit details.
-
-### Existing libraries
-
-Darkroom keeps the existing `darkroom` application data directory, SQLite catalog format, settings, presets, camera profiles, Develop assets, history, and recovery journals. Earlier catalog versions migrate through a validated staging database. Catalog backup and package import remain available in the Library controls.
-
-Set `DARKROOM_USER_DATA` to a separate directory for development or measurement without touching your normal libraries.
+See [docs/gpui-migration.md](docs/gpui-migration.md) for the full architecture and benchmark breakdown.
 
 ## Architecture
 
-```
-app/                    React entry point, routes, and styles
-components/             Library, Develop, Compare, and export controls
-src-tauri/src/catalog/  SQLite catalogs, scans, import, migration, backups
-src-tauri/src/develop/  History-linked batches, stores, assets, image jobs
-src-tauri/src/native/   Native files, metadata, codecs, models, Nikon runtime
-lib/desktop/            Typed Tauri transport and event subscriptions
-lib/raw/                RAW decoding workers and profiles
-lib/develop/            Develop documents, native GPU pass preparation, CPU fallback
-lib/cache/              Thumbnail and edited-image caches
-stores/                 Renderer state
+```text
+Cargo.toml                    Rust workspace root
+crates/darkroom-engine/       Core catalog, Develop v3 GPU/CPU renderer, LibRaw/codecs, ONNX AI, export
+crates/darkroom-app/          Native GPUI desktop application (Library, Develop, Compare, Catalog Manager, Export)
+vendor/                       Vendored LibRaw & IPTC libraries
+native/                       Optional macOS Nikon SDK helper & file transaction helper sources
+public/demo/                  Bundled demo photographs
+docs/                         Architecture, migration, and performance measurements
 ```
 
-The renderer sends typed commands with catalog/session identifiers. Rust resolves file locations from the active catalog and validates paths. Photo reads and export pixels use binary IPC. Cancellable scans, import, metadata analysis, and image jobs run outside the UI thread.
+## Keyboard Shortcuts
 
-The native rendering POC runs v3 previews and exports through Vulkan on Windows and Linux, and Metal on macOS. Rust uses the native `wgpu` backends without browser WebGPU. Workers prepare the existing shader passes, geometry, and masks. Frozen v2 documents retain their existing renderer, and unsupported v3 stages retain the CPU fallback. RAW decoding remains in the LibRaw worker, with the qualified Nikon helper on macOS. Rust image kernels share a bounded CPU pool. See the [native renderer POC](docs/native-renderer.md) for scope, measurements, and platform verification status.
-
-See the [migration and parity notes](docs/rust-migration.md) and [measured performance results](docs/performance/README.md).
-
-### Adding a new RAW profile
-
-Profiles live in `lib/raw/profiles/`. Each profile implements the `ImageProfile` interface:
-
-```typescript
-// lib/raw/profiles/cr2.ts
-import type { ImageProfile } from "../types";
-import { decodeWithLibRaw } from "../libraw-client";
-
-export const cr2Profile: ImageProfile = {
-  id: "cr2",
-  extensions: [".cr2"],
-  detect: (file) => file.name.toLowerCase().endsWith(".cr2"),
-  decode: (input, options) => decodeWithLibRaw(input, options),
-};
-```
-
-Register it in `lib/raw/profiles/index.ts`:
-
-```typescript
-import { cr2Profile } from "./cr2";
-
-registerProfile(cr2Profile);
-```
-
-For formats that need a different decoder than LibRaw, point `decode()` at a new worker module instead of `decodeWithLibRaw`.
-
-## Supported formats
-
-| Format | Profile ID | Decoder |
-|--------|------------|---------|
-| NEF    | `nef`      | libraw-wasm, then Nikon SDK fallback on macOS arm64 |
-| JPEG   | `standard` | Browser `createImageBitmap` |
-| PNG    | `standard` | Browser `createImageBitmap` |
-| WebP   | `standard` | Browser `createImageBitmap` |
-
-## Tech stack
-
-- [Tauri 2](https://tauri.app/) and Rust — desktop host and backend
-- SQLite through `rusqlite` — catalog and edit history
-- [Vite](https://vite.dev/) for renderer development and builds
-- [React Router](https://reactrouter.com/) for client navigation
-- [React 19](https://react.dev/)
-- [Tailwind CSS 4](https://tailwindcss.com/)
-- [Zustand](https://github.com/pmndrs/zustand) — library state
-- [@tanstack/react-virtual](https://tanstack.com/virtual) — virtualized grid
-- [libraw-wasm](https://github.com/ybouane/LibRaw-Wasm) — in-browser RAW decoding
-
-## Limitations (v1)
-
-- Output is 8-bit sRGB. Full-resolution output is limited to 50 megapixels.
-- RAW qualification currently covers the bundled Nikon Z6 III files with the native Nikon decoder. Other cameras, lighting conditions, and automatic lens profiles need separate qualification.
-- Full-resolution masked views can take several seconds. Native previews require a Vulkan driver on Windows and Linux, or Metal on macOS. A CPU worker remains the fallback. Native frames currently return pixels to the webview, so GPU readback and transport still affect performance.
-- The Nikon helper is required for the bundled high-efficiency NEFs. Embedded JPEG previews support culling, but editing and export require decoded RAW pixels.
-
-## License
-
-Private project.
-
-## Check the local desktop workflow
-
-Start the development server with `npm run dev`. In another terminal, run:
-
-```bash
-npm run test:develop:desktop
-```
-
-Install `tauri-driver` and a matching native WebDriver (WebKitWebDriver on Linux). The check uses the real Tauri backend, a temporary catalog, and copies of the bundled JPEG photos. Diagnostic builds select only the temporary import and export paths through environment variables. It checks edits, undo, redo, virtual copies, preset batches, edited previews, 100% detail, JPEG metadata, cancellation, and recovery after process interruption. It prints the location of screenshots, exported files, and timing results.
-
-Set `DARKROOM_SMOKE_DRIVER` or `DARKROOM_SMOKE_NATIVE_DRIVER` for driver paths outside `PATH`. Set `DARKROOM_SMOKE_DRIVER_PORT` to change port 4460. Run under a desktop display or Xvfb on Linux. Set `DARKROOM_SMOKE_RAW` to a Nikon NEF to run the same workflow with RAW decoding; embedded previews do not qualify. `DARKROOM_SMOKE_BINARY` can select an existing diagnostic development build. Set `DARKROOM_SMOKE_REQUIRE_GPU=1` to require GPU previews and export in addition to pixel checks.
-
-Development builds find the Nikon helper under `~/.darkroom-sdk/nikon-nef`. Set `DARKROOM_NEF_SDK_ROOT` or `DARKROOM_NEF_HELPER_PATH` to use another installation.
-
-Local development helpers can decode NEFs but retain `nikon-test-only` provenance; their use does not qualify a release. `DARKROOM_NEF_APPROVED_CHECKSUM` optionally pins the development helper's SHA-256 and rejects a mismatch. Packaged builds require their bundled checksum manifest and ignore development helper overrides.
-
-Nikon High Efficiency and High Efficiency* NEFs require this separate Nikon decoder. The bundled LibRaw build supports Z6 III lossless compression, but not HE/HE*. If a photo fails, click **Manage** at the bottom of the left sidebar, then expand **Support / Formats** in the Catalogs dialog. **Nikon runtime** reports whether the decoder is missing or misconfigured. An embedded JPEG alone is insufficient for editing or export.
-
-Experimental tools are available under **Develop > Edit > Advanced**. The normal editor keeps histogram, white balance, and tone in **Basic**.
+- **Navigation**: Arrow keys (`←`/`→`/`↑`/`↓`), `Shift+←`/`→` extend selection, `Enter` open Develop, `Esc` back/close overlay
+- **Curation**: `P` Pick, `X` Reject, `U` Clear flag, `0`–`5` Star rating, `6`–`9` & `]` Color labels
+- **Library**: `/` or `Cmd/Ctrl+F` Search, `Q` Quick Collection, `B` / `Shift+B` Album, `Delete`/`Backspace` Archive/Remove
+- **Develop**: `Cmd/Ctrl+Z` / `Cmd/Ctrl+Shift+Z` Undo/Redo, `\` Before/After, `+`/`-` Zoom, `K` Brush mask, `M` Linear gradient, `Shift+M` Radial gradient, `O` Toggle mask overlay
+- **Global**: `Cmd/Ctrl+Shift+I` Import folder, `Cmd/Ctrl+O` Catalog Manager, `Cmd/Ctrl+Shift+E` Export, `Cmd/Ctrl+,` Preferences, `Cmd/Ctrl+Q` Quit
