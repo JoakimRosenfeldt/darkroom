@@ -3,14 +3,31 @@ use gpui::{Context, Div, ImageSource, ObjectFit, Window, div, img, prelude::*, p
 use serde_json::json;
 
 use crate::state::app_state::{
-    AppRoute, ComparePane, DarkroomApp, DevelopPanelMode,
+    AppRoute, CanvasTool, ClipboardPopover, ComparePane, DarkroomApp, DevelopPanelMode,
 };
+use crate::ui::icons::{IconName, icon};
 use crate::ui::theme::{COLOR_LABELS, Theme};
-use crate::ui::widgets::{divider_v, ghost_button, pill_badge, primary_button, secondary_button};
+use crate::ui::widgets::{
+    checkbox_row, divider_v, ghost_button, outline_button, pill_badge, primary_button,
+    secondary_button,
+};
 
 use super::canvas::render_develop_canvas;
 use super::edit_panel::render_edit_panel;
 use super::side_panels::{render_defaults_panel, render_history_panel, render_info_panel};
+
+const CLIPBOARD_GROUPS: &[(&str, &str)] = &[
+    ("basic", "Basic & White Balance"),
+    ("tone-curves", "Tone curves"),
+    ("mixer", "Color mixer & B&W"),
+    ("grading", "Color grading"),
+    ("detail", "Detail & Optics"),
+    ("effects", "Effects"),
+    ("camera-profile", "Camera profile"),
+    ("crop", "Crop & Geometry"),
+    ("manual-masks", "Manual masks"),
+    ("ai-masks", "AI masks"),
+];
 
 pub fn render_develop_view(
     app: &mut DarkroomApp,
@@ -29,7 +46,12 @@ pub fn render_develop_view(
         .as_ref()
         .map(|e| e.label().to_owned())
         .unwrap_or_else(|| "Photo".into());
-    let badge = match app.develop.panel_mode {
+    let mode = app.develop.panel_mode;
+    let is_tool_mode = matches!(
+        mode,
+        DevelopPanelMode::Crop | DevelopPanelMode::Masking | DevelopPanelMode::Cleanup
+    );
+    let badge = match mode {
         DevelopPanelMode::Crop => "CROP".into(),
         DevelopPanelMode::Masking => "MASKING".into(),
         DevelopPanelMode::Cleanup => "CLEANUP".into(),
@@ -37,7 +59,7 @@ pub fn render_develop_view(
             .as_ref()
             .map(|e| {
                 if e.is_raw() {
-                    "NEF".into()
+                    "NEF RAW".into()
                 } else {
                     e.extension.trim_start_matches('.').to_uppercase()
                 }
@@ -63,14 +85,25 @@ pub fn render_develop_view(
         .or_else(|| cur_idx.checked_sub(1).and_then(|i| ordered_ids.get(i)))
         .cloned();
 
-    // Ensure nearby filmstrip thumbnails are loaded
-    let strip_start = cur_idx.saturating_sub(6);
-    let strip_end = (cur_idx + 7).min(ordered_ids.len());
+    // Ensure nearby filmstrip thumbnails + stack member thumbnails are loaded
+    let strip_start = cur_idx.saturating_sub(10);
+    let strip_end = (cur_idx + 11).min(ordered_ids.len());
     for id in &ordered_ids[strip_start..strip_end] {
         app.ensure_thumbnail(id, 180, cx);
     }
+    let active_stack = app
+        .workspace
+        .stacks
+        .iter()
+        .find(|st| st.member_entry_ids.contains(&entry_id))
+        .cloned();
+    if let Some(st) = &active_stack {
+        for m in &st.member_entry_ids {
+            app.ensure_thumbnail(m, 128, cx);
+        }
+    }
 
-    let right_panel = match app.develop.panel_mode {
+    let right_panel = match mode {
         DevelopPanelMode::History => render_history_panel(app, cx),
         DevelopPanelMode::Defaults => render_defaults_panel(app, cx),
         DevelopPanelMode::Info => render_info_panel(app, cx),
@@ -99,6 +132,7 @@ pub fn render_develop_view(
                         .flex()
                         .flex_col()
                         .bg(Theme::bg())
+                        .relative()
                         // 48px Header Bar
                         .child(
                             div()
@@ -113,17 +147,30 @@ pub fn render_develop_view(
                                 .items_center()
                                 .gap(px(10.0))
                                 .child(
-                                    ghost_button("dev-back-lib", "← Library", false).on_click(
-                                        cx.listener(|this, _, _, cx| {
+                                    div()
+                                        .id("dev-back-lib")
+                                        .px(px(8.0))
+                                        .py(px(4.0))
+                                        .rounded(px(6.0))
+                                        .hover(|s| s.bg(Theme::panel_hover()))
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(4.0))
+                                        .text_size(px(12.0))
+                                        .text_color(Theme::text_muted())
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, _, cx| {
                                             this.route = AppRoute::Library;
                                             cx.notify();
-                                        }),
-                                    ),
+                                        }))
+                                        .child(icon(IconName::ChevronLeft, 14.0, Theme::text_muted()))
+                                        .child("Library"),
                                 )
                                 .child(divider_v())
                                 .child(
                                     div()
                                         .text_size(px(13.0))
+                                        .font_weight(gpui::FontWeight::MEDIUM)
                                         .text_color(Theme::text())
                                         .truncate()
                                         .child(filename),
@@ -133,12 +180,13 @@ pub fn render_develop_view(
                                     el.child(
                                         div()
                                             .text_size(px(11.0))
+                                            .font_family(Theme::mono_font())
                                             .text_color(Theme::text_faint())
                                             .child(dims),
                                     )
                                 })
                                 .child(div().flex_1())
-                                .when(app.develop.panel_mode == DevelopPanelMode::Masking, |el| {
+                                .when(mode == DevelopPanelMode::Masking, |el| {
                                     el.child(
                                         ghost_button(
                                             "dev-mask-ov",
@@ -156,56 +204,89 @@ pub fn render_develop_view(
                                         })),
                                     )
                                 })
-                                .child(
-                                    secondary_button("dev-undo", "Undo")
-                                        .when(!can_undo, |el| el.opacity(0.4))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.undo_develop(cx);
-                                        })),
-                                )
-                                .child(
-                                    secondary_button("dev-redo", "Redo")
-                                        .when(!can_redo, |el| el.opacity(0.4))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.redo_develop(cx);
-                                        })),
-                                )
-                                .when_some(next_for_compare, |el, cand| {
-                                    let sel_id = entry_id.clone();
-                                    let ord = ordered_ids.clone();
+                                .when(is_tool_mode, |el| {
                                     el.child(
-                                        secondary_button("dev-compare", "Compare").on_click(
-                                            cx.listener(move |this, _, _, cx| {
-                                                this.open_compare(
-                                                    sel_id.clone(),
-                                                    cand.clone(),
-                                                    ord.clone(),
-                                                    ComparePane::Candidate,
-                                                    cx,
-                                                );
+                                        primary_button("dev-tool-done", "Done").on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                let was_crop =
+                                                    this.develop.panel_mode == DevelopPanelMode::Crop;
+                                                this.develop.panel_mode = DevelopPanelMode::Edit;
+                                                this.develop.canvas_tool = CanvasTool::None;
+                                                if was_crop {
+                                                    this.schedule_develop_render(false, cx);
+                                                }
+                                                cx.notify();
                                             }),
                                         ),
                                     )
                                 })
-                                .child(
-                                    primary_button("dev-export", "Export…").on_click(cx.listener(
-                                        move |this, _, _, cx| {
-                                            let targets = this.active_curation_targets();
-                                            this.open_export_dialog(targets, cx);
-                                        },
-                                    )),
-                                ),
+                                .when(!is_tool_mode, |el| {
+                                    el.child(
+                                        outline_button("dev-undo", "Undo")
+                                            .when(!can_undo, |el| el.opacity(0.4))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.undo_develop(cx);
+                                            })),
+                                    )
+                                    .child(
+                                        outline_button("dev-redo", "Redo")
+                                            .when(!can_redo, |el| el.opacity(0.4))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.redo_develop(cx);
+                                            })),
+                                    )
+                                    .when_some(next_for_compare, |el, cand| {
+                                        let sel_id = entry_id.clone();
+                                        let ord = ordered_ids.clone();
+                                        el.child(
+                                            outline_button("dev-compare", "Compare").on_click(
+                                                cx.listener(move |this, _, _, cx| {
+                                                    this.compare.return_to_develop_id =
+                                                        Some(sel_id.clone());
+                                                    this.open_compare(
+                                                        sel_id.clone(),
+                                                        cand.clone(),
+                                                        ord.clone(),
+                                                        ComparePane::Candidate,
+                                                        cx,
+                                                    );
+                                                }),
+                                            ),
+                                        )
+                                    })
+                                    .child(
+                                        primary_button("dev-export", "Export…").on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                let targets = this.active_curation_targets();
+                                                this.open_export_dialog(targets, cx);
+                                            }),
+                                        ),
+                                    )
+                                }),
                         )
                         // GPU Develop Canvas
                         .child(render_develop_canvas(app, cx))
-                        // 44px EntryMetadataBar + Clipboard Copy/Paste
-                        .child(render_develop_metadata_bar(app, &entry_id, cx)),
+                        // 44px EntryMetadataBar + Clipboard Copy/Paste popovers
+                        .child(render_develop_metadata_bar(app, &entry_id, cx))
+                        .when_some(app.clipboard_popover, |el, pop| {
+                            el.child(render_clipboard_popover(app, pop, cx))
+                        }),
                 )
                 // Active 352px Right Panel
                 .child(right_panel)
-                // 64px DevelopPanelRail
+                // 64px DevelopPanelRail with crisp SVG icons
                 .child(render_develop_panel_rail(app, cx)),
         )
+        // 40px Stack Members Bar (when active photo belongs to a stack)
+        .when_some(active_stack, |el, stack| {
+            el.child(render_stack_members_bar(
+                app,
+                &stack,
+                &entry_id,
+                &ordered_ids,
+                cx,
+            ))
+        })
         // Collapsible 104px Horizontal Filmstrip
         .when(app.view_settings.show_filmstrip, |el| {
             el.child(render_filmstrip(app, &entry_id, &ordered_ids, cur_idx, cx))
@@ -222,10 +303,9 @@ fn render_develop_metadata_bar(
         .get(entry_id)
         .cloned()
         .unwrap_or_default();
-    let eid = entry_id.to_owned();
-    let eid_p = eid.clone();
-    let eid_x = eid.clone();
-    let eid_u = eid.clone();
+    let targets = app.active_curation_targets();
+    let multi_count = targets.len();
+    let cur_rating = meta.rating;
 
     div()
         .h(px(44.0))
@@ -238,56 +318,122 @@ fn render_develop_metadata_bar(
         .flex()
         .items_center()
         .gap(px(10.0))
+        .when(multi_count > 1, |el| {
+            el.child(
+                div()
+                    .text_size(px(10.5))
+                    .font_family(Theme::mono_font())
+                    .text_color(Theme::accent())
+                    .child(format!("{multi_count} selected")),
+            )
+            .child(divider_v())
+        })
         .child(
             div()
                 .flex()
                 .gap(px(4.0))
                 .child(
-                    ghost_button("dmb-pick", "Pick P", meta.pick == "pick").on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            this.apply_curation_patch(vec![eid_p.clone()], Some("pick"), None, None, cx);
-                        }),
-                    ),
+                    div()
+                        .id("dmb-pick")
+                        .px(px(8.0))
+                        .py(px(4.0))
+                        .rounded(px(6.0))
+                        .bg(if meta.pick == "pick" {
+                            Theme::pick_bg()
+                        } else {
+                            Theme::toolbar()
+                        })
+                        .text_color(if meta.pick == "pick" {
+                            Theme::pick_text()
+                        } else {
+                            Theme::text_muted()
+                        })
+                        .hover(|s| s.bg(Theme::panel_hover()).text_color(Theme::text()))
+                        .text_size(px(11.0))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let t = this.active_curation_targets();
+                            this.apply_curation_patch(t, Some("pick"), None, None, cx);
+                        }))
+                        .child("Pick P"),
                 )
                 .child(
-                    ghost_button("dmb-rej", "Reject X", meta.pick == "reject").on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            this.apply_curation_patch(vec![eid_x.clone()], Some("reject"), None, None, cx);
-                        }),
-                    ),
+                    div()
+                        .id("dmb-rej")
+                        .px(px(8.0))
+                        .py(px(4.0))
+                        .rounded(px(6.0))
+                        .bg(if meta.pick == "reject" {
+                            Theme::red_bg()
+                        } else {
+                            Theme::toolbar()
+                        })
+                        .text_color(if meta.pick == "reject" {
+                            Theme::red_text()
+                        } else {
+                            Theme::text_muted()
+                        })
+                        .hover(|s| s.bg(Theme::panel_hover()).text_color(Theme::text()))
+                        .text_size(px(11.0))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let t = this.active_curation_targets();
+                            this.apply_curation_patch(t, Some("reject"), None, None, cx);
+                        }))
+                        .child("Reject X"),
                 )
                 .child(
                     ghost_button("dmb-clr", "Unflag U", meta.pick == "none").on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            this.apply_curation_patch(vec![eid_u.clone()], Some("none"), None, None, cx);
+                        cx.listener(|this, _, _, cx| {
+                            let t = this.active_curation_targets();
+                            this.apply_curation_patch(t, Some("none"), None, None, cx);
                         }),
                     ),
                 ),
         )
         .child(divider_v())
+        // Accent-blue 5 stars (toggle-off active star)
         .child(
             div()
                 .flex()
                 .items_center()
                 .gap(px(2.0))
                 .children((1u8..=5).map(|star| {
-                    let e = eid.clone();
-                    let filled = meta.rating >= star;
+                    let filled = cur_rating >= star;
                     div()
                         .id(gpui::ElementId::Name(format!("dmb-st-{star}").into()))
-                        .px(px(3.0))
+                        .px(px(2.5))
                         .text_size(px(14.0))
                         .text_color(if filled {
-                            gpui::rgb_to_hsla(gpui::rgb(0xf1c40f))
+                            Theme::accent()
                         } else {
                             Theme::text_faint()
                         })
+                        .hover(|s| s.text_color(Theme::accent()))
                         .cursor_pointer()
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.apply_curation_patch(vec![e.clone()], None, Some(star), None, cx);
+                            let t = this.active_curation_targets();
+                            let next = if cur_rating == star { 0 } else { star };
+                            this.apply_curation_patch(t, None, Some(next), None, cx);
                         }))
-                        .child(if filled { "★" } else { "☆" })
-                })),
+                        .child("★")
+                }))
+                .when(cur_rating > 0, |el| {
+                    el.child(
+                        div()
+                            .id("dmb-st-0")
+                            .px(px(4.0))
+                            .text_size(px(11.0))
+                            .text_color(Theme::text_faint())
+                            .hover(|s| s.text_color(Theme::text()))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let t = this.active_curation_targets();
+                                this.apply_curation_patch(t, None, Some(0), None, cx);
+                            }))
+                            .child("∅"),
+                    )
+                }),
         )
         .child(divider_v())
         .child(
@@ -301,9 +447,9 @@ fn render_develop_metadata_bar(
                         .id(gpui::ElementId::Name(format!("dmb-lbl-{lbl}").into()))
                         .w(px(14.0))
                         .h(px(14.0))
-                        .rounded(px(4.0))
+                        .rounded(px(3.0))
                         .bg(Theme::color_label(lbl))
-                        .border_1()
+                        .border_2()
                         .border_color(if active { Theme::text() } else { Theme::toolbar() })
                         .cursor_pointer()
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -312,84 +458,245 @@ fn render_develop_metadata_bar(
                 })),
         )
         .child(div().flex_1())
-        // Develop Clipboard Copy / Paste
+        // Develop Clipboard Copy / Paste Popovers
         .child(
-            secondary_button("dev-clip-copy", "Copy settings").on_click(cx.listener(
-                |this, _, _, cx| {
-                    let doc = this.develop.doc.to_json();
-                    let groups: Vec<String> =
-                        this.develop.clipboard_groups.iter().cloned().collect();
-                    let b = this.backend.clone();
-                    let rt = this.tokio_rt.clone();
-                    cx.spawn(async move |this, cx| {
-                        let _ = rt
-                            .spawn(async move {
-                                b.invoke(
-                                    "darkroom:develop-clipboard-write",
-                                    json!([{
-                                        "document": doc,
-                                        "selectedGroups": groups,
-                                    }]),
-                                )
-                                .await
-                            })
-                            .await;
-                        let _ = this.update(cx, |app, cx| {
-                            app.develop.save_status = "Copied settings".into();
-                            cx.notify();
-                        });
-                    })
-                    .detach();
-                },
-            )),
+            outline_button("dev-clip-copy", "Copy settings…")
+                .when(app.clipboard_popover == Some(ClipboardPopover::Copy), |el| {
+                    el.border_color(Theme::accent()).text_color(Theme::accent())
+                })
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.clipboard_popover = if this.clipboard_popover == Some(ClipboardPopover::Copy) {
+                        None
+                    } else {
+                        Some(ClipboardPopover::Copy)
+                    };
+                    cx.notify();
+                })),
         )
         .child(
-            secondary_button("dev-clip-paste", "Paste").on_click(cx.listener(
-                |this, _, _, cx| {
-                    let b = this.backend.clone();
-                    let rt = this.tokio_rt.clone();
-                    cx.spawn(async move |this, cx| {
-                        let res = rt
-                            .spawn(async move {
-                                b.invoke("darkroom:develop-clipboard-read", json!([])).await
-                            })
-                            .await;
-                        if let Ok(Ok(val)) = res
-                            && let Some(doc_val) = val.get("document")
-                            && let Ok(parsed) = DevelopDocumentV3::from_json(doc_val)
-                        {
-                            let _ = this.update(cx, |app, cx| {
-                                app.update_develop_doc(
-                                    true,
-                                    |d| {
-                                        d.tone = parsed.tone.clone();
-                                        d.color.global = parsed.color.global.clone();
-                                        d.color.mixer = parsed.color.mixer.clone();
-                                        d.color.grading = parsed.color.grading.clone();
-                                        d.presence = parsed.presence.clone();
-                                        d.detail = parsed.detail.clone();
-                                        d.effects = parsed.effects.clone();
-                                    },
-                                    cx,
-                                );
+            outline_button("dev-clip-paste", "Paste settings…")
+                .when(app.clipboard_popover == Some(ClipboardPopover::PasteSettings), |el| {
+                    el.border_color(Theme::accent()).text_color(Theme::accent())
+                })
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.clipboard_popover =
+                        if this.clipboard_popover == Some(ClipboardPopover::PasteSettings) {
+                            None
+                        } else {
+                            Some(ClipboardPopover::PasteSettings)
+                        };
+                    cx.notify();
+                })),
+        )
+}
+
+fn render_clipboard_popover(
+    app: &DarkroomApp,
+    mode: ClipboardPopover,
+    cx: &mut Context<DarkroomApp>,
+) -> Div {
+    let entity = cx.entity().clone();
+    let is_copy = mode == ClipboardPopover::Copy;
+
+    div()
+        .absolute()
+        .right(px(14.0))
+        .bottom(px(52.0))
+        .w(px(280.0))
+        .rounded(px(10.0))
+        .bg(Theme::panel_raised())
+        .border_1()
+        .border_color(Theme::border())
+        .shadow_lg()
+        .p(px(12.0))
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(Theme::text())
+                        .child(if is_copy {
+                            "Copy Develop Settings"
+                        } else {
+                            "Paste Develop Settings"
+                        }),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(4.0))
+                        .child(ghost_button("clip-all", "All", false).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                for (k, _) in CLIPBOARD_GROUPS {
+                                    this.develop.clipboard_groups.insert((*k).to_owned());
+                                }
+                                cx.notify();
+                            },
+                        )))
+                        .child(ghost_button("clip-none", "None", false).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.develop.clipboard_groups.clear();
+                                cx.notify();
+                            },
+                        ))),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .children(CLIPBOARD_GROUPS.iter().map(|(key, lbl)| {
+                    let checked = app.develop.clipboard_groups.contains(*key);
+                    let k = (*key).to_owned();
+                    let e = entity.clone();
+                    checkbox_row(
+                        gpui::ElementId::Name(format!("clip-grp-{key}").into()),
+                        *lbl,
+                        checked,
+                        move |next, _, cx| {
+                            e.update(cx, |this, cx| {
+                                if next {
+                                    this.develop.clipboard_groups.insert(k.clone());
+                                } else {
+                                    this.develop.clipboard_groups.remove(&k);
+                                }
+                                cx.notify();
                             });
+                        },
+                    )
+                })),
+        )
+        .child(
+            div()
+                .pt(px(6.0))
+                .border_t_1()
+                .border_color(Theme::border_subtle())
+                .flex()
+                .justify_end()
+                .gap(px(6.0))
+                .child(
+                    outline_button("clip-cancel", "Cancel").on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.clipboard_popover = None;
+                            cx.notify();
+                        },
+                    )),
+                )
+                .child(
+                    primary_button(
+                        "clip-confirm",
+                        if is_copy { "Copy selected" } else { "Paste selected" },
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.clipboard_popover = None;
+                        let selected: Vec<String> =
+                            this.develop.clipboard_groups.iter().cloned().collect();
+                        let b = this.backend.clone();
+                        let rt = this.tokio_rt.clone();
+                        if is_copy {
+                            let doc = this.develop.doc.to_json();
+                            cx.spawn(async move |this, cx| {
+                                let _ = rt
+                                    .spawn(async move {
+                                        b.invoke(
+                                            "darkroom:develop-clipboard-write",
+                                            json!([{
+                                                "document": doc,
+                                                "selectedGroups": selected,
+                                            }]),
+                                        )
+                                        .await
+                                    })
+                                    .await;
+                                let _ = this.update(cx, |app, cx| {
+                                    app.develop.save_status = "Copied settings".into();
+                                    cx.notify();
+                                });
+                            })
+                            .detach();
+                        } else {
+                            let groups_set = this.develop.clipboard_groups.clone();
+                            cx.spawn(async move |this, cx| {
+                                let res = rt
+                                    .spawn(async move {
+                                        b.invoke("darkroom:develop-clipboard-read", json!([])).await
+                                    })
+                                    .await;
+                                if let Ok(Ok(val)) = res
+                                    && let Some(doc_val) = val.get("document")
+                                    && let Ok(parsed) = DevelopDocumentV3::from_json(doc_val)
+                                {
+                                    let _ = this.update(cx, |app, cx| {
+                                        app.update_develop_doc(
+                                            true,
+                                            |d| {
+                                                if groups_set.contains("basic") {
+                                                    d.tone.basic = parsed.tone.basic.clone();
+                                                    d.color.white_balance = parsed.color.white_balance.clone();
+                                                    d.color.global = parsed.color.global.clone();
+                                                    d.presence = parsed.presence.clone();
+                                                }
+                                                if groups_set.contains("tone-curves") {
+                                                    d.tone.curves = parsed.tone.curves.clone();
+                                                }
+                                                if groups_set.contains("mixer") {
+                                                    d.color.mixer = parsed.color.mixer.clone();
+                                                    d.color.monochrome = parsed.color.monochrome.clone();
+                                                    d.color.point_color = parsed.color.point_color.clone();
+                                                }
+                                                if groups_set.contains("grading") {
+                                                    d.color.grading = parsed.color.grading.clone();
+                                                }
+                                                if groups_set.contains("detail") {
+                                                    d.detail = parsed.detail.clone();
+                                                    d.optics = parsed.optics.clone();
+                                                }
+                                                if groups_set.contains("effects") {
+                                                    d.effects = parsed.effects.clone();
+                                                }
+                                                if groups_set.contains("camera-profile") {
+                                                    d.color.input_profile = parsed.color.input_profile.clone();
+                                                }
+                                                if groups_set.contains("crop") {
+                                                    d.geometry = parsed.geometry.clone();
+                                                }
+                                                if groups_set.contains("manual-masks")
+                                                    || groups_set.contains("ai-masks")
+                                                {
+                                                    d.local = parsed.local.clone();
+                                                }
+                                            },
+                                            cx,
+                                        );
+                                        app.develop.save_status = "Pasted settings".into();
+                                        cx.notify();
+                                    });
+                                }
+                            })
+                            .detach();
                         }
-                    })
-                    .detach();
-                },
-            )),
+                    })),
+                ),
         )
 }
 
 fn render_develop_panel_rail(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) -> Div {
     let mode = app.develop.panel_mode;
     let items = [
-        (DevelopPanelMode::Crop, "Crop"),
-        (DevelopPanelMode::Edit, "Edit"),
-        (DevelopPanelMode::Masking, "Mask"),
-        (DevelopPanelMode::Cleanup, "Clean"),
-        (DevelopPanelMode::History, "Hist"),
-        (DevelopPanelMode::Info, "Info"),
+        (DevelopPanelMode::Crop, IconName::Crop, "Crop"),
+        (DevelopPanelMode::Edit, IconName::Sliders, "Edit"),
+        (DevelopPanelMode::Masking, IconName::Mask, "Mask"),
+        (DevelopPanelMode::Cleanup, IconName::Copy, "Clean"),
+        (DevelopPanelMode::History, IconName::Rotate, "History"),
+        (DevelopPanelMode::Info, IconName::Info, "Info"),
     ];
 
     div()
@@ -404,28 +711,49 @@ fn render_develop_panel_rail(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) -
         .flex_col()
         .items_center()
         .gap(px(6.0))
-        .children(items.into_iter().map(|(m, lbl)| {
+        .children(items.into_iter().map(|(m, ic, lbl)| {
             let active = mode == m;
             div()
                 .id(gpui::ElementId::Name(format!("rail-{lbl}").into()))
                 .w(px(48.0))
-                .h(px(42.0))
-                .rounded(px(8.0))
+                .h(px(44.0))
+                .rounded(px(9.0))
                 .bg(if active { Theme::selection() } else { Theme::panel() })
                 .text_color(if active { Theme::accent() } else { Theme::text_muted() })
                 .hover(|s| s.bg(Theme::panel_hover()).text_color(Theme::text()))
                 .flex()
+                .flex_col()
                 .items_center()
                 .justify_center()
-                .text_size(px(11.0))
+                .gap(px(3.0))
+                .text_size(px(9.5))
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.develop.panel_mode = m;
-                    if m != DevelopPanelMode::Masking && m != DevelopPanelMode::Cleanup {
-                        this.develop.canvas_tool = crate::state::app_state::CanvasTool::None;
+                    let prev = this.develop.panel_mode;
+                    // Clicking an active tool/inspector mode toggles back to Edit
+                    let next = if prev == m && m != DevelopPanelMode::Edit {
+                        DevelopPanelMode::Edit
+                    } else {
+                        m
+                    };
+                    this.develop.panel_mode = next;
+                    if next != DevelopPanelMode::Masking && next != DevelopPanelMode::Cleanup {
+                        this.develop.canvas_tool = CanvasTool::None;
+                    }
+                    if (prev == DevelopPanelMode::Crop) != (next == DevelopPanelMode::Crop) {
+                        this.schedule_develop_render(false, cx);
                     }
                     cx.notify();
                 }))
+                .child(icon(
+                    ic,
+                    15.0,
+                    if active {
+                        Theme::accent()
+                    } else {
+                        Theme::text_dim()
+                    },
+                ))
                 .child(lbl)
         }))
         .child(div().flex_1())
@@ -433,8 +761,8 @@ fn render_develop_panel_rail(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) -
             div()
                 .id("rail-defaults")
                 .w(px(48.0))
-                .h(px(36.0))
-                .rounded(px(8.0))
+                .h(px(44.0))
+                .rounded(px(9.0))
                 .bg(if mode == DevelopPanelMode::Defaults {
                     Theme::selection()
                 } else {
@@ -447,15 +775,129 @@ fn render_develop_panel_rail(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) -
                 })
                 .hover(|s| s.bg(Theme::panel_hover()).text_color(Theme::text()))
                 .flex()
+                .flex_col()
                 .items_center()
                 .justify_center()
-                .text_size(px(10.0))
+                .gap(px(3.0))
+                .text_size(px(9.0))
                 .cursor_pointer()
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.develop.panel_mode = DevelopPanelMode::Defaults;
+                    let was_crop = this.develop.panel_mode == DevelopPanelMode::Crop;
+                    this.develop.panel_mode = if this.develop.panel_mode == DevelopPanelMode::Defaults {
+                        DevelopPanelMode::Edit
+                    } else {
+                        DevelopPanelMode::Defaults
+                    };
+                    if was_crop {
+                        this.schedule_develop_render(false, cx);
+                    }
                     cx.notify();
                 }))
-                .child("Defs"),
+                .child(icon(
+                    IconName::Gear,
+                    15.0,
+                    if mode == DevelopPanelMode::Defaults {
+                        Theme::accent()
+                    } else {
+                        Theme::text_dim()
+                    },
+                ))
+                .child("Defaults"),
+        )
+}
+
+fn render_stack_members_bar(
+    app: &DarkroomApp,
+    stack: &darkroom_engine::library_query::PhotoStack,
+    active_id: &str,
+    ordered_ids: &[String],
+    cx: &mut Context<DarkroomApp>,
+) -> Div {
+    let stack_id = stack.id.clone();
+    let active_owned = active_id.to_owned();
+    let is_cover = stack.cover_entry_id == active_id;
+
+    div()
+        .h(px(40.0))
+        .w_full()
+        .flex_shrink_0()
+        .bg(Theme::panel_raised())
+        .border_t_1()
+        .border_color(Theme::border_subtle())
+        .px(px(14.0))
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .child(
+            div()
+                .text_size(px(10.5))
+                .font_family(Theme::mono_font())
+                .text_color(Theme::text_dim())
+                .child(format!("STACK ({})", stack.member_entry_ids.len())),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(5.0))
+                .children(stack.member_entry_ids.iter().enumerate().map(|(i, mid)| {
+                    let is_act = mid == active_id;
+                    let thumb = app.thumbnail_for(mid, 128);
+                    let m_click = mid.clone();
+                    let ord = ordered_ids.to_vec();
+                    div()
+                        .id(gpui::ElementId::Name(format!("stk-m-{i}").into()))
+                        .w(px(28.0))
+                        .h(px(28.0))
+                        .rounded(px(4.0))
+                        .bg(Theme::canvas())
+                        .border_2()
+                        .border_color(if is_act {
+                            Theme::accent()
+                        } else {
+                            Theme::border_subtle()
+                        })
+                        .overflow_hidden()
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.open_in_develop(m_click.clone(), Some(ord.clone()), cx);
+                        }))
+                        .child(if let Some(ri) = thumb {
+                            img(ImageSource::Render(ri))
+                                .size_full()
+                                .object_fit(ObjectFit::Cover)
+                                .into_any_element()
+                        } else {
+                            div().size_full().into_any_element()
+                        })
+                })),
+        )
+        .child(div().flex_1())
+        .when(!is_cover, |el| {
+            let sid = stack_id.clone();
+            let aid = active_owned.clone();
+            el.child(
+                ghost_button("stk-make-cover", "Make stack cover", false).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        if let Some(st) = this.workspace.stacks.iter_mut().find(|s| s.id == sid) {
+                            st.cover_entry_id = aid.clone();
+                            this.recompute_library_query();
+                            this.persist_workspace(cx);
+                            cx.notify();
+                        }
+                    },
+                )),
+            )
+        })
+        .child(
+            ghost_button("stk-unstack", "Unstack", false).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.workspace.stacks.retain(|s| s.id != stack_id);
+                    this.recompute_library_query();
+                    this.persist_workspace(cx);
+                    cx.notify();
+                },
+            )),
         )
 }
 
@@ -466,8 +908,8 @@ fn render_filmstrip(
     cur_idx: usize,
     cx: &mut Context<DarkroomApp>,
 ) -> Div {
-    let start = cur_idx.saturating_sub(6);
-    let end = (cur_idx + 7).min(ordered_ids.len());
+    let start = cur_idx.saturating_sub(12);
+    let end = (cur_idx + 13).min(ordered_ids.len());
     let slice = &ordered_ids[start..end];
 
     div()
@@ -481,25 +923,53 @@ fn render_filmstrip(
         .flex()
         .items_center()
         .gap(px(8.0))
-        .child(
-            secondary_button("fs-prev", "‹").on_click(cx.listener(|this, _, _, cx| {
-                this.navigate_relative(-1, false, cx);
-            })),
-        )
+        // 52px stacked Prev/Next column matching Filmstrip.tsx
         .child(
             div()
+                .w(px(52.0))
+                .flex_shrink_0()
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .child(
+                    secondary_button("fs-prev", "‹ Prev")
+                        .w_full()
+                        .when(cur_idx == 0, |el| el.opacity(0.4))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.navigate_relative(-1, false, cx);
+                        })),
+                )
+                .child(
+                    secondary_button("fs-next", "Next ›")
+                        .w_full()
+                        .when(cur_idx + 1 >= ordered_ids.len(), |el| el.opacity(0.4))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.navigate_relative(1, false, cx);
+                        })),
+                ),
+        )
+        // Scrollable horizontal strip
+        .child(
+            div()
+                .id("filmstrip-scroll")
                 .flex_1()
                 .min_w_0()
+                .h(px(84.0))
+                .overflow_x_scroll()
                 .flex()
                 .items_center()
-                .justify_center()
                 .gap(px(8.0))
-                .overflow_hidden()
                 .children(slice.iter().map(|id| {
                     let is_active = id == active_id;
                     let thumb = app.thumbnail_for(id, 180);
+                    let meta = app.entry_metadata.get(id);
+                    let pick = meta.map_or("none", |m| m.pick.as_str());
+                    let rating = meta.map_or(0, |m| m.rating);
+                    let color = meta.and_then(|m| m.color_label.as_deref());
+                    let is_missing = app.entry_by_id(id).is_some_and(|e| e.health != "present");
                     let id_click = id.clone();
                     let ord_click = ordered_ids.to_vec();
+
                     div()
                         .id(gpui::ElementId::Name(format!("fs-tile-{id}").into()))
                         .w(px(76.0))
@@ -514,11 +984,23 @@ fn render_filmstrip(
                             Theme::border_subtle()
                         })
                         .overflow_hidden()
+                        .relative()
                         .cursor_pointer()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.open_in_develop(id_click.clone(), Some(ord_click.clone()), cx);
                         }))
-                        .child(if let Some(ri) = thumb {
+                        .child(if is_missing {
+                            div()
+                                .size_full()
+                                .bg(Theme::panel_raised())
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(9.5))
+                                .text_color(Theme::amber_text())
+                                .child("Missing")
+                                .into_any_element()
+                        } else if let Some(ri) = thumb {
                             img(ImageSource::Render(ri))
                                 .size_full()
                                 .object_fit(ObjectFit::Cover)
@@ -526,19 +1008,84 @@ fn render_filmstrip(
                         } else {
                             div().size_full().bg(Theme::panel_raised()).into_any_element()
                         })
+                        .when(pick == "reject", |el| {
+                            el.child(div().absolute().inset_0().bg(Theme::rejected_scrim()))
+                        })
+                        // Compact top-left color + pick indicator
+                        .child(
+                            div()
+                                .absolute()
+                                .top(px(4.0))
+                                .left(px(4.0))
+                                .flex()
+                                .gap(px(3.0))
+                                .when_some(color, |el, lbl| {
+                                    el.child(
+                                        div()
+                                            .w(px(6.0))
+                                            .h(px(6.0))
+                                            .rounded(px(1.5))
+                                            .bg(Theme::color_label(lbl)),
+                                    )
+                                })
+                                .when(pick == "pick", |el| {
+                                    el.child(
+                                        div()
+                                            .w(px(6.0))
+                                            .h(px(6.0))
+                                            .rounded_full()
+                                            .bg(Theme::pick_text()),
+                                    )
+                                })
+                                .when(pick == "reject", |el| {
+                                    el.child(
+                                        div()
+                                            .w(px(6.0))
+                                            .h(px(6.0))
+                                            .rounded_full()
+                                            .bg(Theme::red_text()),
+                                    )
+                                }),
+                        )
+                        // Compact bottom-right rating
+                        .when(rating > 0, |el| {
+                            el.child(
+                                div()
+                                    .absolute()
+                                    .bottom(px(3.0))
+                                    .right(px(3.0))
+                                    .px(px(4.0))
+                                    .rounded(px(3.0))
+                                    .bg(Theme::badge_scrim())
+                                    .text_size(px(8.5))
+                                    .font_family(Theme::mono_font())
+                                    .text_color(Theme::accent())
+                                    .child(format!("{rating}★")),
+                            )
+                        })
                 })),
         )
-        .child(
-            secondary_button("fs-next", "›").on_click(cx.listener(|this, _, _, cx| {
-                this.navigate_relative(1, false, cx);
-            })),
-        )
+        // 2-line counter matching Filmstrip.tsx
         .child(
             div()
-                .w(px(84.0))
-                .text_right()
-                .text_size(px(11.5))
-                .text_color(Theme::text_muted())
-                .child(format!("{} / {}", cur_idx + 1, ordered_ids.len())),
+                .w(px(76.0))
+                .flex_shrink_0()
+                .flex()
+                .flex_col()
+                .items_end()
+                .gap(px(2.0))
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .font_family(Theme::mono_font())
+                        .text_color(Theme::text_muted())
+                        .child(format!("{} / {}", cur_idx + 1, ordered_ids.len())),
+                )
+                .child(
+                    div()
+                        .text_size(px(9.0))
+                        .text_color(Theme::text_faint())
+                        .child("FILMSTRIP"),
+                ),
         )
 }

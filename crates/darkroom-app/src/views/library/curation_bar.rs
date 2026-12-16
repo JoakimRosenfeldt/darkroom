@@ -2,7 +2,7 @@ use gpui::{Context, Div, div, prelude::*, px};
 
 use crate::state::app_state::DarkroomApp;
 use crate::ui::theme::{COLOR_LABELS, Theme};
-use crate::ui::widgets::{divider_v, secondary_button};
+use crate::ui::widgets::{divider_v, outline_button};
 
 pub fn render_curation_bar(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) -> Div {
     let sel = &app.selected_entry_ids;
@@ -26,7 +26,8 @@ pub fn render_curation_bar(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) -> 
         .gap(px(10.0))
         .child(
             div()
-                .text_size(px(12.0))
+                .text_size(px(11.5))
+                .font_family(Theme::mono_font())
                 .text_color(Theme::text_muted())
                 .child(if count > 0 {
                     format!("{count} selected")
@@ -39,8 +40,9 @@ pub fn render_curation_bar(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) -> 
             let sel_x = sel.clone();
             let sel_u = sel.clone();
             let sel_r0 = sel.clone();
+            let cur_rating = meta.rating;
             el.child(divider_v())
-                // Pick / Reject / Unflag
+                // Pick / Reject / Unflag with muted shortcut hints
                 .child(
                     div()
                         .flex()
@@ -65,10 +67,24 @@ pub fn render_curation_bar(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) -> 
                                     Theme::text_muted()
                                 })
                                 .hover(|s| s.bg(Theme::panel_hover()).text_color(Theme::text()))
+                                .flex()
+                                .items_center()
+                                .gap(px(5.0))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.apply_curation_patch(sel_p.clone(), Some("pick"), None, None, cx);
                                 }))
-                                .child("Pick P"),
+                                .child("Pick")
+                                .child(
+                                    div()
+                                        .text_size(px(10.0))
+                                        .font_family(Theme::mono_font())
+                                        .text_color(if meta.pick == "pick" {
+                                            Theme::pick_hint()
+                                        } else {
+                                            Theme::text_faint()
+                                        })
+                                        .child("P"),
+                                ),
                         )
                         .child(
                             div()
@@ -79,20 +95,34 @@ pub fn render_curation_bar(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) -> 
                                 .text_size(px(11.0))
                                 .cursor_pointer()
                                 .bg(if meta.pick == "reject" {
-                                    Theme::reject_bg()
+                                    Theme::red_bg()
                                 } else {
                                     Theme::toolbar()
                                 })
                                 .text_color(if meta.pick == "reject" {
-                                    Theme::danger()
+                                    Theme::red_text()
                                 } else {
                                     Theme::text_muted()
                                 })
                                 .hover(|s| s.bg(Theme::panel_hover()).text_color(Theme::text()))
+                                .flex()
+                                .items_center()
+                                .gap(px(5.0))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.apply_curation_patch(sel_x.clone(), Some("reject"), None, None, cx);
                                 }))
-                                .child("Reject X"),
+                                .child("Reject")
+                                .child(
+                                    div()
+                                        .text_size(px(10.0))
+                                        .font_family(Theme::mono_font())
+                                        .text_color(if meta.pick == "reject" {
+                                            Theme::red_soft_text()
+                                        } else {
+                                            Theme::text_faint()
+                                        })
+                                        .child("X"),
+                                ),
                         )
                         .child(
                             div()
@@ -108,58 +138,73 @@ pub fn render_curation_bar(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) -> 
                                     Theme::toolbar()
                                 })
                                 .text_color(if meta.pick == "none" {
-                                    Theme::accent()
+                                    Theme::text()
                                 } else {
                                     Theme::text_muted()
                                 })
                                 .hover(|s| s.bg(Theme::panel_hover()).text_color(Theme::text()))
+                                .flex()
+                                .items_center()
+                                .gap(px(5.0))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.apply_curation_patch(sel_u.clone(), Some("none"), None, None, cx);
                                 }))
-                                .child("Unflag U"),
+                                .child("Unflag")
+                                .child(
+                                    div()
+                                        .text_size(px(10.0))
+                                        .font_family(Theme::mono_font())
+                                        .text_color(Theme::text_faint())
+                                        .child("U"),
+                                ),
                         ),
                 )
                 .child(divider_v())
-                // Star rating 0..5
+                // Star rating 0..5 in accent blue (toggle-off active star)
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .gap(px(2.0))
-                        .child(
-                            div()
-                                .id("cur-star-0")
-                                .px(px(4.0))
-                                .py(px(2.0))
-                                .rounded(px(4.0))
-                                .text_size(px(12.0))
-                                .text_color(Theme::text_faint())
-                                .hover(|s| s.bg(Theme::panel_hover()).text_color(Theme::text()))
-                                .cursor_pointer()
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.apply_curation_patch(sel_r0.clone(), None, Some(0), None, cx);
-                                }))
-                                .child("∅"),
-                        )
                         .children((1u8..=5).map(|star| {
                             let s_ids = sel.clone();
-                            let filled = meta.rating >= star;
+                            let filled = cur_rating >= star;
                             div()
                                 .id(gpui::ElementId::Name(format!("cur-star-{star}").into()))
-                                .px(px(3.0))
+                                .px(px(2.5))
                                 .py(px(2.0))
                                 .text_size(px(14.0))
                                 .text_color(if filled {
-                                    gpui::rgb_to_hsla(gpui::rgb(0xf1c40f))
+                                    Theme::accent()
                                 } else {
                                     Theme::text_faint()
                                 })
+                                .hover(|s| s.text_color(Theme::accent()))
                                 .cursor_pointer()
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.apply_curation_patch(s_ids.clone(), None, Some(star), None, cx);
+                                    let next = if cur_rating == star { 0 } else { star };
+                                    this.apply_curation_patch(s_ids.clone(), None, Some(next), None, cx);
                                 }))
-                                .child(if filled { "★" } else { "☆" })
-                        })),
+                                .child("★")
+                        }))
+                        .when(cur_rating > 0, |el| {
+                            el.child(
+                                div()
+                                    .id("cur-star-0")
+                                    .ml(px(2.0))
+                                    .px(px(4.0))
+                                    .py(px(2.0))
+                                    .rounded(px(4.0))
+                                    .text_size(px(11.0))
+                                    .text_color(Theme::text_faint())
+                                    .hover(|s| s.bg(Theme::panel_hover()).text_color(Theme::text()))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.apply_curation_patch(sel_r0.clone(), None, Some(0), None, cx);
+                                    }))
+                                    .child("∅"),
+                            )
+                        }),
                 )
                 .child(divider_v())
                 // Color labels
@@ -172,11 +217,11 @@ pub fn render_curation_bar(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) -> 
                             let active = meta.color_label.as_deref() == Some(lbl);
                             div()
                                 .id(gpui::ElementId::Name(format!("cur-lbl-{lbl}").into()))
-                                .w(px(15.0))
-                                .h(px(15.0))
-                                .rounded(px(4.0))
+                                .w(px(14.0))
+                                .h(px(14.0))
+                                .rounded(px(3.0))
                                 .bg(Theme::color_label(lbl))
-                                .border_1()
+                                .border_2()
                                 .border_color(if active {
                                     Theme::text()
                                 } else {
@@ -189,25 +234,48 @@ pub fn render_curation_bar(app: &DarkroomApp, cx: &mut Context<DarkroomApp>) -> 
                         })),
                 )
                 .child(div().flex_1())
-                // Right action buttons
+                // Right action buttons (transparent bordered outline style matching CurationBar.tsx)
                 .child(
-                    secondary_button("cur-edit-meta", "Edit metadata…").on_click(cx.listener(
+                    outline_button("cur-edit-meta", "Edit metadata…").on_click(cx.listener(
                         |this, _, _, cx| {
+                            this.metadata_batch.status = None;
+                            this.metadata_batch.error = None;
                             this.metadata_batch_open = true;
                             cx.notify();
                         },
                     )),
                 )
                 .child(
-                    secondary_button("cur-add-album", "Add to album B").on_click(cx.listener(
-                        |this, _, _, cx| {
+                    div()
+                        .id("cur-add-album")
+                        .h(px(30.0))
+                        .px(px(10.0))
+                        .rounded(px(6.0))
+                        .border_1()
+                        .border_color(Theme::border_subtle())
+                        .text_size(px(11.5))
+                        .text_color(Theme::text_muted())
+                        .hover(|s| s.bg(Theme::panel_hover()).text_color(Theme::text()))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.modal_name_input.update(cx, |i, cx| i.clear(cx));
                             this.album_picker_open = true;
                             cx.notify();
-                        },
-                    )),
+                        }))
+                        .child("Add to album")
+                        .child(
+                            div()
+                                .text_size(px(10.0))
+                                .font_family(Theme::mono_font())
+                                .text_color(Theme::text_faint())
+                                .child("B"),
+                        ),
                 )
                 .child(
-                    secondary_button("cur-remove", "Remove…").on_click(cx.listener(
+                    outline_button("cur-remove", "Remove…").on_click(cx.listener(
                         |this, _, _, cx| {
                             this.remove_popup_open = true;
                             cx.notify();

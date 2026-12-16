@@ -354,11 +354,19 @@ pub fn entry_is_edited(meta: Option<&EntryMetadata>) -> bool {
         .unwrap_or(false)
 }
 
-fn entry_capture_time(entry: &CatalogEntry, workspace: &LibraryWorkspaceState) -> Option<u64> {
-    if let Some(ov) = workspace.metadata_overrides_by_entry_id.get(&entry.id)
-        && let Some(ts) = ov.get("captureTime").and_then(Value::as_u64)
-    {
-        return Some(ts);
+pub fn entry_capture_time(entry: &CatalogEntry, workspace: &LibraryWorkspaceState) -> Option<u64> {
+    if let Some(ov) = workspace.metadata_overrides_by_entry_id.get(&entry.id) {
+        if let Some(ct) = ov.get("captureTime") {
+            if let Some(ts) = ct.as_u64() {
+                return Some(ts);
+            }
+            if ct.get("kind").and_then(Value::as_str) == Some("clear") {
+                return None;
+            }
+            if let Some(sk) = ct.get("value").and_then(|v| v.get("sortKey")).and_then(Value::as_u64) {
+                return Some(sk);
+            }
+        }
     }
     if let Some(an) = workspace.analysis_by_entry_id.get(&entry.id)
         && let Some(ts) = an
@@ -426,17 +434,21 @@ pub fn evaluate_smart_rule(
     let Some(obj) = rule.as_object() else {
         return true;
     };
-    if let Some(rules) = obj.get("rules").and_then(Value::as_array) {
+    if let Some(children) = obj
+        .get("children")
+        .and_then(Value::as_array)
+        .or_else(|| obj.get("rules").and_then(Value::as_array))
+    {
         let match_any = obj.get("match").and_then(Value::as_str) == Some("any");
-        if rules.is_empty() {
+        if children.is_empty() {
             return true;
         }
         return if match_any {
-            rules
+            children
                 .iter()
                 .any(|r| evaluate_smart_rule(r, entry, meta, workspace, search_text))
         } else {
-            rules
+            children
                 .iter()
                 .all(|r| evaluate_smart_rule(r, entry, meta, workspace, search_text))
         };
@@ -461,6 +473,51 @@ pub fn evaluate_smart_rule(
                     .get(&entry.id)
                     .and_then(|a| a.get("lens").and_then(Value::as_str))
                     .map(str::to_owned),
+                "location" => workspace
+                    .analysis_by_entry_id
+                    .get(&entry.id)
+                    .and_then(|a| {
+                        let parts: Vec<&str> = ["city", "state", "country"]
+                            .into_iter()
+                            .filter_map(|k| a.get(k).and_then(Value::as_str))
+                            .filter(|s| !s.is_empty())
+                            .collect();
+                        if parts.is_empty() {
+                            None
+                        } else {
+                            Some(parts.join(" "))
+                        }
+                    }),
+                "album" => {
+                    let names: Vec<&str> = workspace
+                        .collections
+                        .iter()
+                        .filter(|c| c.kind == "album" && c.entry_ids.iter().any(|id| id == &entry.id))
+                        .map(|c| c.name.as_str())
+                        .collect();
+                    if names.is_empty() {
+                        None
+                    } else {
+                        Some(names.join(" "))
+                    }
+                }
+                "keyword" => {
+                    let kw_ids = workspace.entry_keyword_ids.get(&entry.id);
+                    let names: Vec<&str> = kw_ids
+                        .map(|ids| {
+                            ids.iter()
+                                .filter_map(|kid| {
+                                    workspace.keywords.iter().find(|k| &k.id == kid).map(|k| k.name.as_str())
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    if names.is_empty() {
+                        None
+                    } else {
+                        Some(names.join(" "))
+                    }
+                }
                 _ => Some(search_text.to_owned()),
             };
             if op == "missing" {
@@ -470,6 +527,8 @@ pub fn evaluate_smart_rule(
             let actual_norm = normalize_search(actual.as_deref().unwrap_or(""));
             match op {
                 "equals" => actual_norm == target,
+                "notEquals" => actual_norm != target,
+                "notContains" => !actual_norm.contains(&target),
                 _ => actual_norm.contains(&target),
             }
         }
@@ -493,29 +552,100 @@ pub fn evaluate_smart_rule(
             let Some(a) = actual else {
                 return false;
             };
-            let target = val.and_then(Value::as_f64).unwrap_or(0.0);
+            let target = val
+                .and_then(Value::as_f64)
+                .or_else(|| val.and_then(Value::as_str).and_then(|s| s.parse::<f64>().ok()))
+                .unwrap_or(0.0);
             match op {
                 "equals" => (a - target).abs() < 1e-6,
+                "notEquals" => (a - target).abs() >= 1e-6,
                 "atLeast" => a >= target,
                 "atMost" => a <= target,
                 _ => true,
             }
         }
         "pick" | "label" | "edited" => {
+            if field == "edited" {
+                let is_ed = entry_is_edited(meta);
+                if op == "missing" {
+                    return !is_ed;
+                }
+                let target_bool = val
+                    .and_then(Value::as_bool)
+                    .unwrap_or_else(|| val.and_then(Value::as_str) != Some("unedited") && val.and_then(Value::as_str) != Some("false"));
+                return if op == "notEquals" {
+                    is_ed != target_bool
+                } else {
+                    is_ed == target_bool
+                };
+            }
             let actual = match field {
                 "pick" => Some(meta.map_or("none", |m| m.pick.as_str()).to_owned()),
                 "label" => meta.and_then(|m| m.color_label.clone()),
-                "edited" => Some(if entry_is_edited(meta) { "edited" } else { "unedited" }.into()),
                 _ => None,
             };
             if op == "missing" {
                 return actual.is_none() || actual.as_deref() == Some("none");
             }
             let target = val.and_then(Value::as_str).unwrap_or("");
-            actual.as_deref() == Some(target)
+            if op == "notEquals" {
+                actual.as_deref() != Some(target)
+            } else {
+                actual.as_deref() == Some(target)
+            }
         }
         _ => true,
     }
+}
+
+pub fn count_smart_rule_matches(
+    rule: &Value,
+    entries: &[CatalogEntry],
+    entry_metadata: &HashMap<String, EntryMetadata>,
+    archived_ids: &HashSet<String>,
+    workspace: &LibraryWorkspaceState,
+) -> usize {
+    let excluded: HashSet<&str> = workspace
+        .excluded_entry_ids
+        .iter()
+        .map(String::as_str)
+        .collect();
+    let mut kw_names: HashMap<&str, String> = HashMap::new();
+    for kw in &workspace.keywords {
+        let mut s = kw.name.clone();
+        if !kw.synonyms.is_empty() {
+            s.push(' ');
+            s.push_str(&kw.synonyms.join(" "));
+        }
+        kw_names.insert(&kw.id, s);
+    }
+    let mut album_names_by_entry: HashMap<&str, Vec<&str>> = HashMap::new();
+    for col in &workspace.collections {
+        if col.kind == "album" {
+            for eid in &col.entry_ids {
+                album_names_by_entry
+                    .entry(eid.as_str())
+                    .or_default()
+                    .push(col.name.as_str());
+            }
+        }
+    }
+    entries
+        .iter()
+        .filter(|entry| {
+            if archived_ids.contains(&entry.id) || excluded.contains(entry.id.as_str()) {
+                return false;
+            }
+            let search = entry_search_text(entry, workspace, &kw_names, &album_names_by_entry);
+            evaluate_smart_rule(
+                rule,
+                entry,
+                entry_metadata.get(&entry.id),
+                workspace,
+                &search,
+            )
+        })
+        .count()
 }
 
 #[derive(Clone, Debug)]

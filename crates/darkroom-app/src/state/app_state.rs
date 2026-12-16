@@ -94,6 +94,13 @@ pub enum CanvasTool {
     CleanupSource,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PreferencesTab {
+    Library,
+    Workspace,
+    Export,
+}
+
 #[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClipboardPopover {
@@ -116,6 +123,7 @@ pub struct ExportModalState {
     pub summary: Option<ExportBatchSummary>,
     pub error: Option<String>,
     pub cancel: Arc<AtomicBool>,
+    pub prototype_acknowledged: bool,
 }
 
 #[allow(dead_code)]
@@ -131,6 +139,18 @@ pub struct CatalogManagerState {
     pub auto_import_status: Option<Value>,
     pub fingerprint_status: Option<Value>,
     pub relink_preview: Option<Value>,
+    pub manual_import_open: bool,
+    pub manual_import_plan: Option<Value>,
+    pub manual_import_status: Option<String>,
+    pub auto_import_open: bool,
+    pub support_open: bool,
+    pub admin_open: bool,
+    pub inspect_report: Option<Value>,
+    pub backup_result: Option<Value>,
+    pub optimize_preview: Option<Value>,
+    pub delete_catalog_id: Option<String>,
+    pub delete_catalog_name: String,
+    pub scheduled_backup_enabled: bool,
 }
 
 #[allow(dead_code)]
@@ -185,12 +205,29 @@ pub struct DevelopState {
     pub clip_details_open: bool,
     pub advanced_open: bool,
     pub info_editing: bool,
+    pub selected_curve_point: Option<usize>,
+    pub preset_amount: f64,
+    pub preset_category_filter: String,
+    pub preset_preview_backup: Option<DevelopDocumentV3>,
+    pub preset_manage_open: bool,
+    pub crop_aspect_preset: String,
+    pub crop_custom_w: f64,
+    pub crop_custom_h: f64,
+    pub ai_cache_drawer_open: bool,
+    pub batch_operation: String,
+    pub defaults_editor_open: bool,
+    pub defaults_edit_id: Option<String>,
+    pub defaults_edit_priority: i64,
+    pub defaults_edit_camera: String,
+    pub defaults_edit_iso_min: String,
+    pub defaults_edit_iso_max: String,
+    pub defaults_edit_preset_id: String,
 }
 
 impl Default for DevelopState {
     fn default() -> Self {
         let mut default_groups = HashSet::new();
-        for g in ["basic", "mixer", "effects", "curve", "profile"] {
+        for g in ["basic", "mixer", "effects", "tone-curves", "camera-profile"] {
             default_groups.insert(g.to_owned());
         }
         Self {
@@ -243,6 +280,23 @@ impl Default for DevelopState {
             clip_details_open: false,
             advanced_open: false,
             info_editing: false,
+            selected_curve_point: None,
+            preset_amount: 100.0,
+            preset_category_filter: "all".into(),
+            preset_preview_backup: None,
+            preset_manage_open: false,
+            crop_aspect_preset: "free".into(),
+            crop_custom_w: 4.0,
+            crop_custom_h: 3.0,
+            ai_cache_drawer_open: false,
+            batch_operation: "sync".into(),
+            defaults_editor_open: false,
+            defaults_edit_id: None,
+            defaults_edit_priority: 10,
+            defaults_edit_camera: String::new(),
+            defaults_edit_iso_min: String::new(),
+            defaults_edit_iso_max: String::new(),
+            defaults_edit_preset_id: String::new(),
         }
     }
 }
@@ -251,9 +305,66 @@ impl Default for DevelopState {
 pub struct CompareState {
     pub select_image: Option<Arc<RenderImage>>,
     pub candidate_image: Option<Arc<RenderImage>>,
+    pub select_error: Option<String>,
+    pub candidate_error: Option<String>,
     pub zoom: f32,
+    pub select_zoom: f32,
+    pub candidate_zoom: f32,
     pub pan_select: (f32, f32),
     pub pan_candidate: (f32, f32),
+    pub return_to_develop_id: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct SmartRuleDraftRow {
+    pub field: String,
+    pub operator: String,
+    pub value: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum MetadataFieldMode {
+    #[default]
+    Unchanged,
+    Set,
+    Clear,
+}
+
+#[derive(Clone, Debug)]
+pub struct MetadataBatchState {
+    pub title_mode: MetadataFieldMode,
+    pub caption_mode_state: MetadataFieldMode,
+    pub copyright_mode: MetadataFieldMode,
+    pub keywords_mode_state: MetadataFieldMode,
+    pub capture_time_mode: MetadataFieldMode,
+    pub latitude_mode: MetadataFieldMode,
+    pub longitude_mode: MetadataFieldMode,
+    pub caption_apply_mode: String,  // "replace" | "append"
+    pub keyword_apply_mode: String,  // "replace" | "append"
+    pub publish_after_save: bool,
+    pub selected_preset_id: String,
+    pub status: Option<String>,
+    pub error: Option<String>,
+}
+
+impl Default for MetadataBatchState {
+    fn default() -> Self {
+        Self {
+            title_mode: MetadataFieldMode::Unchanged,
+            caption_mode_state: MetadataFieldMode::Unchanged,
+            copyright_mode: MetadataFieldMode::Unchanged,
+            keywords_mode_state: MetadataFieldMode::Unchanged,
+            capture_time_mode: MetadataFieldMode::Unchanged,
+            latitude_mode: MetadataFieldMode::Unchanged,
+            longitude_mode: MetadataFieldMode::Unchanged,
+            caption_apply_mode: "replace".into(),
+            keyword_apply_mode: "append".into(),
+            publish_after_save: false,
+            selected_preset_id: String::new(),
+            status: None,
+            error: None,
+        }
+    }
 }
 
 #[allow(dead_code)]
@@ -311,6 +422,21 @@ pub struct DarkroomApp {
     pub meta_caption_input: Entity<TextInput>,
     pub meta_copyright_input: Entity<TextInput>,
     pub meta_keywords_input: Entity<TextInput>,
+    pub meta_capture_time_input: Entity<TextInput>,
+    pub meta_lat_input: Entity<TextInput>,
+    pub meta_lon_input: Entity<TextInput>,
+    pub meta_preset_name_input: Entity<TextInput>,
+    pub export_suffix_input: Entity<TextInput>,
+    pub export_edge_input: Entity<TextInput>,
+    pub export_width_input: Entity<TextInput>,
+    pub export_height_input: Entity<TextInput>,
+    pub catalog_new_name_input: Entity<TextInput>,
+    pub catalog_rename_input: Entity<TextInput>,
+    pub smart_album_value_input: Entity<TextInput>,
+    pub preset_search_input: Entity<TextInput>,
+    pub preset_name_input: Entity<TextInput>,
+    pub history_ref_input: Entity<TextInput>,
+    pub defaults_name_input: Entity<TextInput>,
 
     // Develop & Compare state
     pub develop: DevelopState,
@@ -319,21 +445,39 @@ pub struct DarkroomApp {
 
     // Modals, drawers & popovers
     pub preferences_open: bool,
+    pub preferences_tab: PreferencesTab,
+    pub export_prefs: ExportOptions,
+    pub export_prefs_status: Option<String>,
     pub catalog_manager_open: bool,
     pub catalog_manager: CatalogManagerState,
     pub export_modal: Option<ExportModalState>,
     pub batch_drawer_open: bool,
     pub album_picker_open: bool,
+    pub delete_album_id: Option<String>,
+    pub duplicate_confirm_group_id: Option<String>,
+    pub duplicate_action_ledger: Vec<String>,
     pub remove_popup_open: bool,
     pub delete_disk_confirm_open: bool,
     pub metadata_batch_open: bool,
+    pub metadata_batch: MetadataBatchState,
     pub smart_album_editor_open: bool,
+    pub smart_album_edit_id: Option<String>,
+    pub smart_album_match: String,
+    pub smart_album_rules: Vec<SmartRuleDraftRow>,
+    pub smart_album_active_rule: usize,
     pub smart_album_field: String,
     pub smart_album_op: String,
     pub smart_album_value: String,
     pub context_menu: Option<ContextMenuState>,
     pub sort_popover_open: bool,
     pub filter_popover_open: bool,
+    pub collection_plus_menu_open: bool,
+    pub collection_menu_id: Option<String>,
+    pub collection_rename_id: Option<String>,
+    pub collection_new_parent_id: Option<String>,
+    pub keyword_menu_id: Option<String>,
+    pub keyword_rename_id: Option<String>,
+    pub keyword_new_parent_id: Option<String>,
     pub clipboard_popover: Option<ClipboardPopover>,
     pub job_drawer_open: bool,
     pub new_keyword_mode: bool,
@@ -378,25 +522,72 @@ impl DarkroomApp {
         tokio_rt: Arc<tokio::runtime::Runtime>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let search_input = cx.new(|cx| TextInput::new("Search photos, camera, lens, keywords…", cx));
+        let search_input = cx.new(|cx| TextInput::new("Search photos", cx));
         let modal_name_input = cx.new(|cx| TextInput::new("Enter name…", cx));
         let meta_title_input = cx.new(|cx| TextInput::new("Title", cx));
         let meta_caption_input = cx.new(|cx| TextInput::new("Caption", cx));
         let meta_copyright_input = cx.new(|cx| TextInput::new("Copyright", cx));
         let meta_keywords_input = cx.new(|cx| TextInput::new("Keywords (comma separated)", cx));
+        let meta_capture_time_input = cx.new(|cx| TextInput::new("YYYY-MM-DDTHH:MM:SS", cx));
+        let meta_lat_input = cx.new(|cx| TextInput::new("-90 to 90", cx));
+        let meta_lon_input = cx.new(|cx| TextInput::new("-180 to 180", cx));
+        let meta_preset_name_input = cx.new(|cx| TextInput::new("Preset name", cx));
+        let export_suffix_input = cx.new(|cx| TextInput::new("-darkroom", cx));
+        let export_edge_input = cx.new(|cx| {
+            let mut ti = TextInput::new("2048", cx);
+            ti.set_value("2048", cx);
+            ti
+        });
+        let export_width_input = cx.new(|cx| {
+            let mut ti = TextInput::new("2048", cx);
+            ti.set_value("2048", cx);
+            ti
+        });
+        let export_height_input = cx.new(|cx| {
+            let mut ti = TextInput::new("2048", cx);
+            ti.set_value("2048", cx);
+            ti
+        });
+        let catalog_new_name_input = cx.new(|cx| TextInput::new("Catalog name", cx));
+        let catalog_rename_input = cx.new(|cx| TextInput::new("Catalog name", cx));
+        let smart_album_value_input = cx.new(|cx| TextInput::new("Value…", cx));
+        let preset_search_input = cx.new(|cx| TextInput::new("Search presets…", cx));
+        let preset_name_input = cx.new(|cx| TextInput::new("Preset name", cx));
+        let history_ref_input = cx.new(|cx| TextInput::new("Snapshot or version name…", cx));
+        let defaults_name_input = cx.new(|cx| TextInput::new("Rule name", cx));
 
-        cx.subscribe(&search_input, |this, _, event: &TextInputEvent, cx| match event {
+        cx.subscribe(&search_input, |this, input, event: &TextInputEvent, cx| match event {
             TextInputEvent::Changed(text) => {
                 this.view_settings.text_query = text.clone();
                 this.recompute_library_query();
                 cx.notify();
             }
             TextInputEvent::Cancel => {
+                input.update(cx, |i, cx| i.clear(cx));
                 this.view_settings.text_query.clear();
                 this.recompute_library_query();
                 cx.notify();
             }
             TextInputEvent::Submit(_) => {}
+        })
+        .detach();
+
+        cx.subscribe(&smart_album_value_input, |this, _, event: &TextInputEvent, cx| {
+            if let TextInputEvent::Changed(text) = event {
+                this.smart_album_value = text.clone();
+                if let Some(row) = this.smart_album_rules.get_mut(this.smart_album_active_rule) {
+                    row.value = text.clone();
+                }
+                cx.notify();
+            }
+        })
+        .detach();
+
+        cx.subscribe(&preset_search_input, |this, _, event: &TextInputEvent, cx| {
+            if let TextInputEvent::Changed(text) = event {
+                this.develop.preset_search = text.clone();
+                cx.notify();
+            }
         })
         .detach();
 
@@ -456,13 +647,33 @@ impl DarkroomApp {
             meta_caption_input,
             meta_copyright_input,
             meta_keywords_input,
+            meta_capture_time_input,
+            meta_lat_input,
+            meta_lon_input,
+            meta_preset_name_input,
+            export_suffix_input,
+            export_edge_input,
+            export_width_input,
+            export_height_input,
+            catalog_new_name_input,
+            catalog_rename_input,
+            smart_album_value_input,
+            preset_search_input,
+            preset_name_input,
+            history_ref_input,
+            defaults_name_input,
             develop: DevelopState::default(),
             compare: CompareState {
                 zoom: 1.0,
+                select_zoom: 1.0,
+                candidate_zoom: 1.0,
                 ..Default::default()
             },
             prototype_jobs: Vec::new(),
             preferences_open: false,
+            preferences_tab: PreferencesTab::Library,
+            export_prefs: ExportOptions::default(),
+            export_prefs_status: None,
             catalog_manager_open: false,
             catalog_manager: CatalogManagerState {
                 import_action: "add".into(),
@@ -473,16 +684,35 @@ impl DarkroomApp {
             export_modal: None,
             batch_drawer_open: false,
             album_picker_open: false,
+            delete_album_id: None,
+            duplicate_confirm_group_id: None,
+            duplicate_action_ledger: Vec::new(),
             remove_popup_open: false,
             delete_disk_confirm_open: false,
             metadata_batch_open: false,
+            metadata_batch: MetadataBatchState::default(),
             smart_album_editor_open: false,
+            smart_album_edit_id: None,
+            smart_album_match: "all".into(),
+            smart_album_rules: vec![SmartRuleDraftRow {
+                field: "rating".into(),
+                operator: "atLeast".into(),
+                value: "3".into(),
+            }],
+            smart_album_active_rule: 0,
             smart_album_field: "rating".into(),
             smart_album_op: "atLeast".into(),
             smart_album_value: "3".into(),
             context_menu: None,
             sort_popover_open: false,
             filter_popover_open: false,
+            collection_plus_menu_open: false,
+            collection_menu_id: None,
+            collection_rename_id: None,
+            collection_new_parent_id: None,
+            keyword_menu_id: None,
+            keyword_rename_id: None,
+            keyword_new_parent_id: None,
             clipboard_popover: None,
             job_drawer_open: false,
             new_keyword_mode: false,
@@ -493,7 +723,84 @@ impl DarkroomApp {
         };
         app.bootstrap_catalog(cx);
         app.start_event_listener(cx);
+        app.load_export_prefs(cx);
         app
+    }
+
+    pub fn load_export_prefs(&mut self, cx: &mut Context<Self>) {
+        let backend = self.backend.clone();
+        let rt = self.tokio_rt.clone();
+        cx.spawn(async move |this, cx| {
+            let res = rt
+                .spawn(async move {
+                    backend
+                        .invoke("darkroom:get-export-options", json!([]))
+                        .await
+                        .ok()
+                })
+                .await
+                .ok()
+                .flatten();
+            if let Some(val) = res {
+                let _ = this.update(cx, |app, cx| {
+                    if let Some(fmt) = val.get("format").and_then(Value::as_str) {
+                        app.export_prefs.format = fmt.to_owned();
+                    }
+                    if let Some(q) = val.get("quality").and_then(Value::as_u64) {
+                        app.export_prefs.quality = q.clamp(1, 100) as u8;
+                    }
+                    if let Some(ll) = val.get("lossless").and_then(Value::as_bool) {
+                        app.export_prefs.lossless = ll;
+                    }
+                    if let Some(meta) = val.get("metadata").and_then(Value::as_str) {
+                        app.export_prefs.metadata_mode = meta.to_owned();
+                    }
+                    if let Some(loc) = val.get("includeLocation").and_then(Value::as_bool) {
+                        app.export_prefs.include_location = loc;
+                    }
+                    if let Some(conf) = val.get("conflict").and_then(Value::as_str) {
+                        app.export_prefs.conflict_policy = conf.to_owned();
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn save_export_prefs(&mut self, cx: &mut Context<Self>) {
+        let opts = self.export_prefs.clone();
+        let backend = self.backend.clone();
+        let rt = self.tokio_rt.clone();
+        self.export_prefs_status = Some("Saving…".into());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let payload = json!({
+                "format": opts.format,
+                "quality": opts.quality,
+                "lossless": opts.lossless,
+                "metadata": opts.metadata_mode,
+                "includeLocation": opts.include_location,
+                "conflict": opts.conflict_policy,
+            });
+            let res = rt
+                .spawn(async move {
+                    backend
+                        .invoke("darkroom:set-export-options", json!([payload]))
+                        .await
+                })
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| r);
+            let _ = this.update(cx, |app, cx| {
+                app.export_prefs_status = Some(match res {
+                    Ok(_) => "Saved".into(),
+                    Err(e) => format!("Save failed: {e}"),
+                });
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub fn has_blocking_overlay(&self) -> bool {
@@ -502,6 +809,12 @@ impl DarkroomApp {
             || self.export_modal.is_some()
             || self.batch_drawer_open
             || self.album_picker_open
+            || self.delete_album_id.is_some()
+            || self.duplicate_confirm_group_id.is_some()
+            || self.collection_rename_id.is_some()
+            || self.new_collection_kind.is_some()
+            || self.keyword_rename_id.is_some()
+            || self.new_keyword_mode
             || self.remove_popup_open
             || self.delete_disk_confirm_open
             || self.metadata_batch_open
@@ -515,10 +828,41 @@ impl DarkroomApp {
             cx.notify();
             return true;
         }
-        if self.sort_popover_open || self.filter_popover_open || self.clipboard_popover.is_some() {
+        if self.sort_popover_open
+            || self.filter_popover_open
+            || self.collection_plus_menu_open
+            || self.collection_menu_id.is_some()
+            || self.keyword_menu_id.is_some()
+            || self.clipboard_popover.is_some()
+        {
             self.sort_popover_open = false;
             self.filter_popover_open = false;
+            self.collection_plus_menu_open = false;
+            self.collection_menu_id = None;
+            self.keyword_menu_id = None;
             self.clipboard_popover = None;
+            cx.notify();
+            return true;
+        }
+        if self.collection_rename_id.is_some()
+            || self.new_collection_kind.is_some()
+            || self.keyword_rename_id.is_some()
+            || self.new_keyword_mode
+        {
+            self.collection_rename_id = None;
+            self.new_collection_kind = None;
+            self.collection_new_parent_id = None;
+            self.keyword_rename_id = None;
+            self.new_keyword_mode = false;
+            self.keyword_new_parent_id = None;
+            cx.notify();
+            return true;
+        }
+        if self.delete_album_id.take().is_some() {
+            cx.notify();
+            return true;
+        }
+        if self.duplicate_confirm_group_id.take().is_some() {
             cx.notify();
             return true;
         }
@@ -1361,10 +1705,103 @@ impl DarkroomApp {
         }
     }
 
-    pub fn create_collection(
+    pub fn scope_title(&self) -> String {
+        match &self.catalog_view {
+            CatalogView::All => "All photos".into(),
+            CatalogView::Quick => "Quick Collection".into(),
+            CatalogView::Duplicates => "Exact Duplicates".into(),
+            CatalogView::Archive => "Archive".into(),
+            CatalogView::Folder(path) => {
+                if path.is_empty() {
+                    "Root".into()
+                } else {
+                    path.rsplit('/').next().unwrap_or(path).to_owned()
+                }
+            }
+            CatalogView::Album(id) | CatalogView::Smart(id) => self
+                .workspace
+                .collections
+                .iter()
+                .find(|c| c.id == *id)
+                .map(|c| c.name.clone())
+                .unwrap_or_else(|| "Collection".into()),
+        }
+    }
+
+    pub fn remove_entries_from_album(
+        &mut self,
+        album_id: &str,
+        entry_ids: &[String],
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(col) = self
+            .workspace
+            .collections
+            .iter_mut()
+            .find(|c| c.id == album_id && c.kind == "album")
+        {
+            col.entry_ids.retain(|id| !entry_ids.contains(id));
+            self.recompute_library_query();
+            self.persist_workspace(cx);
+            cx.notify();
+        }
+    }
+
+    pub fn remove_entries_from_all_albums(
+        &mut self,
+        entry_ids: &[String],
+        cx: &mut Context<Self>,
+    ) {
+        for col in &mut self.workspace.collections {
+            if col.kind == "album" {
+                col.entry_ids.retain(|id| !entry_ids.contains(id));
+            }
+        }
+        self.recompute_library_query();
+        self.persist_workspace(cx);
+        cx.notify();
+    }
+
+    pub fn hide_entries_from_catalog(&mut self, entry_ids: &[String], cx: &mut Context<Self>) {
+        for id in entry_ids {
+            if !self.workspace.excluded_entry_ids.contains(id) {
+                self.workspace.excluded_entry_ids.push(id.clone());
+            }
+        }
+        self.recompute_library_query();
+        self.persist_workspace(cx);
+        cx.notify();
+    }
+
+    pub fn delete_virtual_copies(&mut self, entry_ids: &[String], cx: &mut Context<Self>) {
+        let mut mutations = Vec::new();
+        let mut removed = Vec::new();
+        for id in entry_ids {
+            if self.entry_by_id(id).is_some_and(|e| e.is_virtual()) {
+                mutations.push(json!({ "kind": "virtual-copy-delete", "entryId": id }));
+                removed.push(id.clone());
+            }
+        }
+        if removed.is_empty() {
+            return;
+        }
+        self.entries.retain(|e| !removed.contains(&e.id));
+        self.entry_index.clear();
+        for (i, e) in self.entries.iter().enumerate() {
+            self.entry_index.insert(e.id.clone(), i);
+        }
+        self.selected_entry_ids.retain(|id| !removed.contains(id));
+        self.selected_entry_id = self.selected_entry_ids.last().cloned();
+        self.persist_catalog_mutations(mutations, cx);
+        self.recompute_library_query();
+        cx.notify();
+    }
+
+    pub fn create_collection_in(
         &mut self,
         kind: &str,
         name: String,
+        parent_id: Option<String>,
         rule: Option<Value>,
         cx: &mut Context<Self>,
     ) -> String {
@@ -1373,24 +1810,154 @@ impl DarkroomApp {
             id: id.clone(),
             kind: kind.to_owned(),
             name,
-            parent_id: None,
+            parent_id: parent_id.clone(),
             order: self.workspace.collections.len() as i64,
             entry_ids: Vec::new(),
             rule,
         });
+        if let Some(pid) = parent_id
+            && !self.view_settings.expanded_collection_ids.contains(&pid)
+        {
+            self.view_settings.expanded_collection_ids.push(pid);
+            self.persist_view_settings();
+        }
         self.recompute_library_query();
         self.persist_workspace(cx);
         cx.notify();
         id
     }
 
-    #[allow(dead_code)]
+    pub fn create_collection(
+        &mut self,
+        kind: &str,
+        name: String,
+        rule: Option<Value>,
+        cx: &mut Context<Self>,
+    ) -> String {
+        self.create_collection_in(kind, name, None, rule, cx)
+    }
+
+    pub fn rename_collection(&mut self, id: &str, name: String, cx: &mut Context<Self>) {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if let Some(col) = self.workspace.collections.iter_mut().find(|c| c.id == id) {
+            col.name = trimmed.to_owned();
+            self.persist_workspace(cx);
+            cx.notify();
+        }
+    }
+
+    pub fn move_collection(&mut self, id: &str, delta: isize, cx: &mut Context<Self>) {
+        let Some(parent_id) = self
+            .workspace
+            .collections
+            .iter()
+            .find(|c| c.id == id)
+            .map(|c| c.parent_id.clone())
+        else {
+            return;
+        };
+        let mut sibling_indices: Vec<usize> = self
+            .workspace
+            .collections
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.parent_id == parent_id)
+            .map(|(i, _)| i)
+            .collect();
+        sibling_indices.sort_by_key(|&i| self.workspace.collections[i].order);
+        let Some(pos) = sibling_indices
+            .iter()
+            .position(|&i| self.workspace.collections[i].id == id)
+        else {
+            return;
+        };
+        let target = pos as isize + delta;
+        if target < 0 || target as usize >= sibling_indices.len() {
+            return;
+        }
+        sibling_indices.swap(pos, target as usize);
+        for (order, &idx) in sibling_indices.iter().enumerate() {
+            self.workspace.collections[idx].order = order as i64;
+        }
+        self.persist_workspace(cx);
+        cx.notify();
+    }
+
+    pub fn duplicate_collection(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(src) = self
+            .workspace
+            .collections
+            .iter()
+            .find(|c| c.id == id)
+            .cloned()
+        else {
+            return;
+        };
+        let new_id = format!("col-{}", uuid::Uuid::new_v4());
+        self.workspace.collections.push(CollectionNode {
+            id: new_id.clone(),
+            kind: src.kind.clone(),
+            name: format!("{} copy", src.name),
+            parent_id: src.parent_id.clone(),
+            order: self.workspace.collections.len() as i64,
+            entry_ids: src.entry_ids.clone(),
+            rule: src.rule.clone(),
+        });
+        if src.kind == "smart" {
+            self.catalog_view = CatalogView::Smart(new_id);
+        } else if src.kind == "album" {
+            self.catalog_view = CatalogView::Album(new_id);
+        }
+        self.recompute_library_query();
+        self.persist_workspace(cx);
+        cx.notify();
+    }
+
+    pub fn toggle_collection_expanded(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(pos) = self
+            .view_settings
+            .expanded_collection_ids
+            .iter()
+            .position(|x| x == id)
+        {
+            self.view_settings.expanded_collection_ids.remove(pos);
+        } else {
+            self.view_settings.expanded_collection_ids.push(id.to_owned());
+        }
+        self.persist_view_settings();
+        cx.notify();
+    }
+
     pub fn delete_collection(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.workspace.collections.retain(|c| c.id != id);
-        if self.workspace.target_album_id.as_deref() == Some(id) {
+        // Also remove descendants if deleting a set
+        let mut to_remove = HashSet::new();
+        to_remove.insert(id.to_owned());
+        loop {
+            let before = to_remove.len();
+            for c in &self.workspace.collections {
+                if let Some(pid) = &c.parent_id
+                    && to_remove.contains(pid)
+                {
+                    to_remove.insert(c.id.clone());
+                }
+            }
+            if to_remove.len() == before {
+                break;
+            }
+        }
+        self.workspace.collections.retain(|c| !to_remove.contains(&c.id));
+        if self
+            .workspace
+            .target_album_id
+            .as_ref()
+            .is_some_and(|tid| to_remove.contains(tid))
+        {
             self.workspace.target_album_id = None;
         }
-        if matches!(&self.catalog_view, CatalogView::Album(a) | CatalogView::Smart(a) if a == id) {
+        if matches!(&self.catalog_view, CatalogView::Album(a) | CatalogView::Smart(a) if to_remove.contains(a)) {
             self.catalog_view = CatalogView::All;
         }
         self.recompute_library_query();
@@ -1398,7 +1965,12 @@ impl DarkroomApp {
         cx.notify();
     }
 
-    pub fn add_keyword(&mut self, name: String, cx: &mut Context<Self>) {
+    pub fn add_keyword_with_parent(
+        &mut self,
+        name: String,
+        parent_id: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         let trimmed = name.trim();
         if trimmed.is_empty() {
             return;
@@ -1407,12 +1979,169 @@ impl DarkroomApp {
         self.workspace.keywords.push(KeywordNode {
             id,
             name: trimmed.to_owned(),
-            parent_id: None,
+            parent_id,
             synonyms: Vec::new(),
             export: true,
         });
         self.persist_workspace(cx);
         cx.notify();
+    }
+
+    #[allow(dead_code)]
+    pub fn add_keyword(&mut self, name: String, cx: &mut Context<Self>) {
+        self.add_keyword_with_parent(name, None, cx);
+    }
+
+    pub fn rename_keyword(&mut self, id: &str, name: String, cx: &mut Context<Self>) {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if let Some(kw) = self.workspace.keywords.iter_mut().find(|k| k.id == id) {
+            kw.name = trimmed.to_owned();
+            self.persist_workspace(cx);
+            cx.notify();
+        }
+    }
+
+    pub fn delete_keyword(&mut self, id: &str, cx: &mut Context<Self>) {
+        let mut to_remove = HashSet::new();
+        to_remove.insert(id.to_owned());
+        loop {
+            let before = to_remove.len();
+            for k in &self.workspace.keywords {
+                if let Some(pid) = &k.parent_id
+                    && to_remove.contains(pid)
+                {
+                    to_remove.insert(k.id.clone());
+                }
+            }
+            if to_remove.len() == before {
+                break;
+            }
+        }
+        self.workspace.keywords.retain(|k| !to_remove.contains(&k.id));
+        for list in self.workspace.entry_keyword_ids.values_mut() {
+            list.retain(|kid| !to_remove.contains(kid));
+        }
+        self.recompute_library_query();
+        self.persist_workspace(cx);
+        cx.notify();
+    }
+
+    pub fn open_smart_album_editor(
+        &mut self,
+        edit_id: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.smart_album_edit_id = edit_id.clone();
+        self.smart_album_active_rule = 0;
+        if let Some(id) = edit_id
+            && let Some(col) = self.workspace.collections.iter().find(|c| c.id == id).cloned()
+        {
+            self.modal_name_input
+                .update(cx, |i, cx| i.set_value(col.name.clone(), cx));
+            let mut parsed_rules = Vec::new();
+            if let Some(rule) = col.rule {
+                self.smart_album_match = rule
+                    .get("match")
+                    .and_then(Value::as_str)
+                    .unwrap_or("all")
+                    .to_owned();
+                let arr = rule
+                    .get("children")
+                    .and_then(Value::as_array)
+                    .or_else(|| rule.get("rules").and_then(Value::as_array));
+                if let Some(items) = arr {
+                    for item in items {
+                        if let Some(field) = item.get("field").and_then(Value::as_str) {
+                            let op = item
+                                .get("operator")
+                                .and_then(Value::as_str)
+                                .unwrap_or("contains")
+                                .to_owned();
+                            let val_str = match item.get("value") {
+                                Some(Value::String(s)) => s.clone(),
+                                Some(Value::Bool(b)) => {
+                                    if *b { "true" } else { "false" }.into()
+                                }
+                                Some(Value::Number(n)) => n.to_string(),
+                                _ => String::new(),
+                            };
+                            parsed_rules.push(SmartRuleDraftRow {
+                                field: field.to_owned(),
+                                operator: op,
+                                value: val_str,
+                            });
+                        }
+                    }
+                }
+            }
+            if parsed_rules.is_empty() {
+                parsed_rules.push(SmartRuleDraftRow {
+                    field: "filename".into(),
+                    operator: "contains".into(),
+                    value: String::new(),
+                });
+            }
+            self.smart_album_rules = parsed_rules;
+        } else {
+            self.modal_name_input
+                .update(cx, |i, cx| i.set_value("Smart Album", cx));
+            self.smart_album_match = "all".into();
+            self.smart_album_rules = vec![SmartRuleDraftRow {
+                field: "rating".into(),
+                operator: "atLeast".into(),
+                value: "3".into(),
+            }];
+        }
+        if let Some(first) = self.smart_album_rules.first().cloned() {
+            self.smart_album_field = first.field;
+            self.smart_album_op = first.operator;
+            self.smart_album_value = first.value.clone();
+            self.smart_album_value_input
+                .update(cx, |i, cx| i.set_value(first.value, cx));
+        }
+        self.smart_album_editor_open = true;
+        cx.notify();
+    }
+
+    pub fn current_smart_rule_json(&self) -> Value {
+        let children: Vec<Value> = self
+            .smart_album_rules
+            .iter()
+            .map(|r| {
+                let kind = match r.field.as_str() {
+                    "rating" | "captureTime" | "iso" | "focalLength" => "number",
+                    "pick" | "label" | "edited" => "choice",
+                    _ => "text",
+                };
+                let value = if r.operator == "missing" {
+                    Value::Null
+                } else if kind == "number" {
+                    r.value
+                        .trim()
+                        .parse::<f64>()
+                        .map(|n| json!(n))
+                        .unwrap_or(json!(0))
+                } else if r.field == "edited" {
+                    json!(r.value != "false" && r.value != "unedited")
+                } else {
+                    json!(r.value)
+                };
+                json!({
+                    "kind": kind,
+                    "field": r.field,
+                    "operator": r.operator,
+                    "value": value,
+                })
+            })
+            .collect();
+        json!({
+            "version": 1,
+            "match": self.smart_album_match,
+            "children": children,
+        })
     }
 
     pub fn toggle_keyword_on_selection(&mut self, kw_id: &str, cx: &mut Context<Self>) {
@@ -1932,11 +2661,14 @@ impl DarkroomApp {
         self.develop.render_gen = self.develop.render_gen.wrapping_add(1);
         let render_gen = self.develop.render_gen;
         let eid = self.develop.entry_id.clone();
-        let doc = if self.develop.show_before {
+        let mut doc = if self.develop.show_before {
             self.develop.doc.neutral_before_doc()
         } else {
             self.develop.doc.clone()
         };
+        if self.develop.panel_mode == DevelopPanelMode::Crop {
+            doc.geometry.crop.enabled = false;
+        }
         let geom = CanonicalGeometry::from_doc(
             source.width,
             source.height,
@@ -2022,11 +2754,14 @@ impl DarkroomApp {
         let Some(full_src) = self.develop.full_source.clone() else {
             return;
         };
-        let doc = if self.develop.show_before {
+        let mut doc = if self.develop.show_before {
             self.develop.doc.neutral_before_doc()
         } else {
             self.develop.doc.clone()
         };
+        if self.develop.panel_mode == DevelopPanelMode::Crop {
+            doc.geometry.crop.enabled = false;
+        }
         let geom = CanonicalGeometry::from_doc(
             full_src.width,
             full_src.height,
@@ -2400,10 +3135,14 @@ impl DarkroomApp {
             active_pane,
         };
         self.compare.zoom = 1.0;
+        self.compare.select_zoom = 1.0;
+        self.compare.candidate_zoom = 1.0;
         self.compare.pan_select = (0.0, 0.0);
         self.compare.pan_candidate = (0.0, 0.0);
         self.compare.select_image = None;
         self.compare.candidate_image = None;
+        self.compare.select_error = None;
+        self.compare.candidate_error = None;
         cx.notify();
 
         for (is_select, id) in [(true, select_id), (false, candidate_id)] {
@@ -2431,25 +3170,34 @@ impl DarkroomApp {
                             &entry.id,
                             &entry.asset_id,
                             entry.is_raw(),
-                            2000,
+                            2400,
                             doc.as_ref(),
                         )
                     })
                     .await
                     .map_err(|e| e.to_string())
                     .and_then(|r| r);
-                if let Ok(frame) = res
-                    && let Some(ri) = bgra_frame_to_render_image(&frame)
-                {
-                    let _ = this.update(cx, |app, cx| {
-                        if is_select {
-                            app.compare.select_image = Some(ri);
-                        } else {
-                            app.compare.candidate_image = Some(ri);
+                let _ = this.update(cx, |app, cx| {
+                    match res {
+                        Ok(frame) => {
+                            if let Some(ri) = bgra_frame_to_render_image(&frame) {
+                                if is_select {
+                                    app.compare.select_image = Some(ri);
+                                } else {
+                                    app.compare.candidate_image = Some(ri);
+                                }
+                            }
                         }
-                        cx.notify();
-                    });
-                }
+                        Err(err) => {
+                            if is_select {
+                                app.compare.select_error = Some(err);
+                            } else {
+                                app.compare.candidate_error = Some(err);
+                            }
+                        }
+                    }
+                    cx.notify();
+                });
             })
             .detach();
         }
@@ -2463,14 +3211,24 @@ impl DarkroomApp {
         if entry_ids.is_empty() {
             return;
         }
+        let opts = self.export_prefs.clone();
+        self.export_suffix_input
+            .update(cx, |i, cx| i.set_value(opts.filename_suffix.clone(), cx));
+        self.export_edge_input
+            .update(cx, |i, cx| i.set_value(opts.max_edge.to_string(), cx));
+        self.export_width_input
+            .update(cx, |i, cx| i.set_value(opts.max_width.to_string(), cx));
+        self.export_height_input
+            .update(cx, |i, cx| i.set_value(opts.max_height.to_string(), cx));
         self.export_modal = Some(ExportModalState {
             entry_ids,
-            options: ExportOptions::default(),
+            options: opts,
             running: false,
             progress: None,
             summary: None,
             error: None,
             cancel: Arc::new(AtomicBool::new(false)),
+            prototype_acknowledged: false,
         });
         cx.notify();
     }
@@ -2479,6 +3237,32 @@ impl DarkroomApp {
         let (Some(cid), Some(sid)) = (self.catalog_id.clone(), self.session_id.clone()) else {
             return;
         };
+        let suffix = self.export_suffix_input.read(cx).value().trim().to_owned();
+        let max_edge = self
+            .export_edge_input
+            .read(cx)
+            .value()
+            .trim()
+            .parse::<u32>()
+            .unwrap_or(2048)
+            .clamp(64, 24000);
+        let max_width = self
+            .export_width_input
+            .read(cx)
+            .value()
+            .trim()
+            .parse::<u32>()
+            .unwrap_or(2048)
+            .clamp(64, 24000);
+        let max_height = self
+            .export_height_input
+            .read(cx)
+            .value()
+            .trim()
+            .parse::<u32>()
+            .unwrap_or(2048)
+            .clamp(64, 24000);
+
         let (entry_ids, options, cancel) = {
             let Some(modal) = &mut self.export_modal else {
                 return;
@@ -2486,6 +3270,11 @@ impl DarkroomApp {
             if modal.running {
                 return;
             }
+            modal.options.filename_suffix = suffix;
+            modal.options.max_edge = max_edge;
+            modal.options.max_width = max_width;
+            modal.options.max_height = max_height;
+            self.export_prefs = modal.options.clone();
             modal.running = true;
             modal.error = None;
             modal.summary = None;
@@ -2496,6 +3285,7 @@ impl DarkroomApp {
                 modal.cancel.clone(),
             )
         };
+        self.save_export_prefs(cx);
 
         let entries: Vec<CatalogEntry> = entry_ids
             .iter()

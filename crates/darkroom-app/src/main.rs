@@ -95,7 +95,9 @@ fn main() {
     let pipeline_for_reopen = pipeline.clone();
     let rt_for_reopen = tokio_rt.clone();
 
-    let app = gpui_platform::application().with_quit_mode(QuitMode::LastWindowClosed);
+    let app = gpui_platform::application()
+        .with_assets(crate::ui::icons::EmbeddedAssets)
+        .with_quit_mode(QuitMode::LastWindowClosed);
 
     // Clicking the Dock icon on macOS activates the existing window or opens a new one.
     app.on_reopen(move |cx: &mut App| {
