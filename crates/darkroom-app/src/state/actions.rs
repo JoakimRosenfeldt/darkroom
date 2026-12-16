@@ -198,5 +198,10 @@ pub fn install_app_menus(cx: &mut App) {
             ],
             disabled: false,
         },
+        Menu {
+            name: "Window".into(),
+            items: vec![],
+            disabled: false,
+        },
     ]);
 }
